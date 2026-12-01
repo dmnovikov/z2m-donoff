@@ -74,3 +74,7 @@ systemctl daemon-reload && systemctl enable --now z2m-donoff
 Запись в устройства (термостаты, реле): таблица «команда DONOFF → свойство zigbee2mqtt»
 (`ctempl=21` → `zigbee2mqtt/<устройство>/set {"occupied_heating_setpoint":21}`), подтверждение по
 состоянию из zigbee2mqtt.
+
+## Лицензия
+
+MIT, см. [LICENSE](LICENSE).
