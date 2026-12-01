@@ -1,0 +1,25 @@
+{
+  "source": {"server": "tcp://127.0.0.1:1883"},
+  "target": {"server": "tcp://192.168.1.10:1883", "user": "donoff", "password_file": "target.pass"},
+  "base_topic": "zigbee2mqtt",
+  "interval": 10,
+  "devices": [
+    {
+      "z2m": "0x00124b00292380e2",
+      "user": "donoff",
+      "dev_id": "jsyzb1",
+      "type": "jsy-zigbee",
+      "stale": 60,
+      "group": "jsy_json",
+      "sensors": [
+        {"name": "jsy_voltage", "fields": ["val1_l1"], "div": 100, "unit": "V", "key": "voltage", "s_type": 16, "reg": 72},
+        {"name": "jsy_current", "fields": ["val2_l1"], "div": 1000, "unit": "A", "key": "current", "s_type": 17, "reg": 73},
+        {"name": "jsy_power", "fields": ["val3_l1"], "div": 10, "unit": "W", "key": "power", "s_type": 18, "reg": 74},
+        {"name": "jsy_energy", "fields": ["val4_l1", "val5_l1"], "div": 3200, "mult": 1000, "unit": "kWh", "key": "energy", "s_type": 19, "reg": 75},
+        {"name": "jsy_pf", "fields": ["val6_l1"], "div": 1000, "key": "pf", "s_type": 20, "reg": 77},
+        {"name": "jsy_freq", "fields": ["val7_l1"], "div": 100, "unit": "Hz", "key": "freq", "s_type": 21, "reg": 81},
+        {"name": "zb_lqi", "fields": ["linkquality"], "key": "lqi"}
+      ]
+    }
+  ]
+}

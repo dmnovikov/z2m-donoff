@@ -1,0 +1,14 @@
+[Unit]
+Description=zigbee2mqtt devices as donoff devices
+After=network-online.target mosquitto.service zigbee2mqtt.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/z2m-donoff -config /etc/z2m-donoff/config.json
+Restart=always
+RestartSec=5
+DynamicUser=yes
+LoadCredential=target.pass:/etc/z2m-donoff/target.pass
+
+[Install]
+WantedBy=multi-user.target
