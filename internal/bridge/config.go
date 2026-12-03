@@ -36,15 +36,26 @@ type Sensor struct {
 	Reg    int      `json:"reg,omitempty"`    // reg of out/meta
 }
 
+// Relay is one on/off property of the device shown as a donoff relay r<N>.
+type Relay struct {
+	Name     string `json:"name"`          // r1, r2, ... in order
+	Property string `json:"property"`      // zigbee2mqtt property, "state" for most plugs and switches
+	On       string `json:"on,omitempty"`  // its "on" value, "ON" if omitted
+	Off      string `json:"off,omitempty"` // "OFF" if omitted
+}
+
 // Device is one zigbee2mqtt device shown as one donoff device.
 type Device struct {
-	Z2M      string   `json:"z2m"`             // friendly name or IEEE address in zigbee2mqtt
-	User     string   `json:"user"`            // donoff topic prefix /<user>/<dev_id>/
-	DevID    string   `json:"dev_id"`          //
-	Type     string   `json:"type,omitempty"`  // "type" of out/meta
-	Stale    int      `json:"stale,omitempty"` // seconds without a message before the values turn to -127
-	Group    string   `json:"group,omitempty"` // out/sensors/<group>: all values in one JSON, like jsy_json
-	Sensors  []Sensor `json:"sensors"`         //
+	Z2M      string   `json:"z2m"`              // friendly name or IEEE address in zigbee2mqtt
+	User     string   `json:"user"`             // donoff topic prefix /<user>/<dev_id>/
+	DevID    string   `json:"dev_id"`           //
+	Type     string   `json:"type,omitempty"`   // "type" of out/meta
+	Stale    int      `json:"stale,omitempty"`  // seconds without a message before the values turn to -127
+	Group    string   `json:"group,omitempty"`  // out/sensors/<group>: all values in one JSON, like jsy_json
+	Sensors  []Sensor `json:"sensors"`          //
+	Relays   []Relay  `json:"relays,omitempty"` //
+	Poll     int      `json:"poll,omitempty"`   // seconds between /get requests, 0 = never
+	Get      []string `json:"get,omitempty"`    // properties of /get, the relay properties if omitted
 	ClientID string   `json:"client_id,omitempty"`
 }
 
@@ -142,8 +153,29 @@ func (c *Config) check() error {
 		if d.Group != "" && !nameRe.MatchString(d.Group) {
 			return fmt.Errorf("device %d: bad group %q", i, d.Group)
 		}
-		if len(d.Sensors) == 0 {
-			return fmt.Errorf("device %d: no sensors", i)
+		if len(d.Sensors) == 0 && len(d.Relays) == 0 {
+			return fmt.Errorf("device %d: no sensors and no relays", i)
+		}
+		if d.Poll != 0 && (d.Poll < 5 || d.Poll > 86400) {
+			return fmt.Errorf("device %d: poll must be 5..86400 seconds", i)
+		}
+		if len(d.Relays) > 9 {
+			return fmt.Errorf("device %d: at most 9 relays", i)
+		}
+		for j := range d.Relays {
+			r := &d.Relays[j]
+			if r.Name != fmt.Sprintf("r%d", j+1) {
+				return fmt.Errorf("device %d: relay %d must be named r%d", i, j, j+1)
+			}
+			if r.Property == "" {
+				return fmt.Errorf("relay %s: no property", r.Name)
+			}
+			if r.On == "" {
+				r.On = "ON"
+			}
+			if r.Off == "" {
+				r.Off = "OFF"
+			}
 		}
 		names := map[string]bool{}
 		for j := range d.Sensors {

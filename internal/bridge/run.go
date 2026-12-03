@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"os"
 	"time"
@@ -24,36 +25,76 @@ func host() string {
 	return h
 }
 
+func wait(tok mqtt.Token, what string) {
+	if !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
+		log.Printf("%s: %v", what, tok.Error())
+	}
+}
+
 // target is the donoff side of one device: its own connection, because the Last Will
 // (out/status = offline) belongs to a connection.
 type target struct {
-	st *State
-	c  mqtt.Client
+	st    *State
+	c     mqtt.Client
+	topic string // zigbee2mqtt/<device>
 }
 
 func (t *target) pub(m Msg) {
-	tok := t.c.Publish(t.st.Prefix()+m.Sub, 0, m.Retained, m.Payload)
-	if !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
-		log.Printf("%s: publish %s: %v", t.st.Prefix(), m.Sub, tok.Error())
-	}
-}
-
-func (t *target) round() {
 	if !t.c.IsConnectionOpen() {
 		return
 	}
+	wait(t.c.Publish(t.st.Prefix()+m.Sub, 0, m.Retained, m.Payload), t.st.Prefix()+m.Sub)
+}
+
+func (t *target) round() {
 	for _, m := range t.st.Round(time.Now()) {
 		t.pub(m)
 	}
+}
+
+// zpub publishes a JSON payload to zigbee2mqtt/<device>/<sub> (set, get).
+func zpub(src mqtt.Client, topic string, v map[string]any) {
+	b, _ := json.Marshal(v)
+	log.Printf("%s %s", topic, b)
+	wait(src.Publish(topic, 0, false, b), topic)
 }
 
 // Run the bridge until ctx is done.
 func Run(ctx context.Context, c *Config, fw string) error {
 	now := time.Now()
 	var ts []*target
+	so := options(c.Source, "z2m-donoff-src-"+host())
+	so.SetOnConnectHandler(func(cl mqtt.Client) {
+		log.Printf("source %s: connected", c.Source.Server)
+		for _, t := range ts {
+			t := t
+			cl.Subscribe(t.topic, 0, func(_ mqtt.Client, m mqtt.Message) {
+				if m.Retained() { // an old value repeated by the broker is not a fresh reading
+					return
+				}
+				_, changed, err := t.st.Feed(m.Payload(), time.Now())
+				if err != nil {
+					log.Printf("%s: %v", t.topic, err)
+				}
+				if len(changed) > 0 {
+					go func() { // in order: out/relays first, then the out/info answer
+						for _, ch := range changed {
+							t.pub(ch)
+						}
+					}()
+				}
+			})
+			if g := t.st.GetRequest(); g != nil {
+				go zpub(cl, t.topic+"/get", g) // the state now, not at the next change
+			}
+		}
+	})
+	so.SetConnectionLostHandler(func(_ mqtt.Client, err error) { log.Printf("source: lost: %v", err) })
+	src := mqtt.NewClient(so)
+
 	for i := range c.Devices {
 		d := &c.Devices[i]
-		t := &target{st: NewState(d, fw, now)}
+		t := &target{st: NewState(d, fw, now), topic: c.Base + "/" + d.Z2M}
 		id := d.ClientID
 		if id == "" {
 			id = "z2m-donoff-" + d.DevID + "-" + host()
@@ -63,10 +104,21 @@ func Run(ctx context.Context, c *Config, fw string) error {
 			log.Printf("target %s: connected as %s", c.Target.Server, t.st.Prefix())
 			cl.Subscribe(t.st.Prefix()+"in/params", 0, func(_ mqtt.Client, m mqtt.Message) {
 				in := string(m.Payload())
-				a := t.st.Command(in, time.Now())
-				log.Printf("%s in/params %q -> %q", t.st.Prefix(), in, a)
-				if a != "" {
-					go t.pub(Msg{Sub: "out/info", Payload: a})
+				r := t.st.Command(in, time.Now())
+				log.Printf("%s in/params %q -> %q %v", t.st.Prefix(), in, r.Info, r.Set)
+				if r.Info != "" {
+					go t.pub(Msg{Sub: "out/info", Payload: r.Info})
+				}
+				if r.Set != nil {
+					go zpub(src, t.topic+"/set", r.Set)
+				}
+				if r.Relay >= 0 {
+					i := r.Relay
+					time.AfterFunc(ConfirmWait, func() {
+						if e := t.st.Unconfirmed(i, time.Now()); e != "" {
+							t.pub(Msg{Sub: "out/info", Payload: e})
+						}
+					})
 				}
 			})
 			go func() {
@@ -80,43 +132,31 @@ func Run(ctx context.Context, c *Config, fw string) error {
 		t.c.Connect()
 		ts = append(ts, t)
 	}
-
-	so := options(c.Source, "z2m-donoff-src-"+host())
-	so.SetOnConnectHandler(func(cl mqtt.Client) {
-		log.Printf("source %s: connected", c.Source.Server)
-		for _, t := range ts {
-			t := t
-			topic := c.Base + "/" + t.st.dev.Z2M
-			cl.Subscribe(topic, 0, func(_ mqtt.Client, m mqtt.Message) {
-				if m.Retained() { // an old value repeated by the broker is not a fresh reading
-					return
-				}
-				if _, err := t.st.Feed(m.Payload(), time.Now()); err != nil {
-					log.Printf("%s: %v", topic, err)
-				}
-			})
-		}
-	})
-	so.SetConnectionLostHandler(func(_ mqtt.Client, err error) { log.Printf("source: lost: %v", err) })
-	src := mqtt.NewClient(so)
 	src.Connect()
 
 	tick := time.NewTicker(time.Duration(c.Interval) * time.Second)
 	defer tick.Stop()
+	polled := make([]time.Time, len(ts))
+	for i := range polled {
+		polled[i] = now
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			for _, t := range ts {
-				if t.c.IsConnectionOpen() {
-					t.pub(Msg{Sub: "out/status", Payload: "offline", Retained: true})
-				}
+				t.pub(Msg{Sub: "out/status", Payload: "offline", Retained: true})
 				t.c.Disconnect(500)
 			}
 			src.Disconnect(500)
 			return nil
-		case <-tick.C:
-			for _, t := range ts {
+		case n := <-tick.C:
+			for i, t := range ts {
 				t.round()
+				p := time.Duration(t.st.dev.Poll) * time.Second
+				if g := t.st.GetRequest(); p > 0 && g != nil && n.Sub(polled[i]) >= p && src.IsConnectionOpen() {
+					polled[i] = n
+					zpub(src, t.topic+"/get", g)
+				}
 			}
 		}
 	}

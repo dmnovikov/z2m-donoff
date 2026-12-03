@@ -20,6 +20,25 @@
         {"name": "jsy_freq", "fields": ["val7_l1"], "div": 100, "unit": "Hz", "key": "freq", "s_type": 21, "reg": 81},
         {"name": "zb_lqi", "fields": ["linkquality"], "key": "lqi"}
       ]
+    },
+    {
+      "z2m": "0xa4c1383c6b31a38b",
+      "user": "donoff",
+      "dev_id": "plugzb1",
+      "type": "plug-zigbee",
+      "stale": 120,
+      "poll": 30,
+      "group": "plug_json",
+      "relays": [
+        {"name": "r1", "property": "state", "on": "ON", "off": "OFF"}
+      ],
+      "sensors": [
+        {"name": "plug_power", "fields": ["power"], "mult": 100, "unit": "W", "key": "power"},
+        {"name": "plug_voltage", "fields": ["voltage"], "mult": 100, "unit": "V", "key": "voltage"},
+        {"name": "plug_current", "fields": ["current"], "mult": 100, "unit": "A", "key": "current"},
+        {"name": "plug_energy", "fields": ["energy"], "mult": 100, "unit": "kWh", "key": "energy"},
+        {"name": "zb_lqi", "fields": ["linkquality"], "key": "lqi"}
+      ]
     }
   ]
 }

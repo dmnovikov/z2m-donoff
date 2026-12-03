@@ -32,6 +32,7 @@ type State struct {
 	mu      sync.Mutex
 	raw     []int64 // donoff raw values, by sensor
 	have    []bool
+	relays  []relayState
 	last    time.Time // the last zigbee2mqtt message
 	lastCmd time.Time
 	cmded   bool
@@ -39,18 +40,19 @@ type State struct {
 
 // NewState for one device; fw goes to out/meta.
 func NewState(d *Device, fw string, now time.Time) *State {
-	return &State{dev: d, fw: fw, started: now, Synced: ClockSynced, raw: make([]int64, len(d.Sensors)), have: make([]bool, len(d.Sensors))}
+	return &State{dev: d, fw: fw, started: now, Synced: ClockSynced, raw: make([]int64, len(d.Sensors)), have: make([]bool, len(d.Sensors)),
+		relays: make([]relayState, len(d.Relays))}
 }
 
 // Prefix of the device topics: /<user>/<dev_id>/
 func (s *State) Prefix() string { return "/" + s.dev.User + "/" + s.dev.DevID + "/" }
 
 // Feed takes one zigbee2mqtt message of the device. Fields that are missing or not numbers keep the old value.
-// It returns how many sensors were updated.
-func (s *State) Feed(payload []byte, now time.Time) (int, error) {
+// It returns how many sensors and relays were read, and the out/relays messages of the relays that changed.
+func (s *State) Feed(payload []byte, now time.Time) (int, []Msg, error) {
 	var m map[string]any
 	if err := json.Unmarshal(payload, &m); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -64,10 +66,35 @@ func (s *State) Feed(payload []byte, now time.Time) (int, error) {
 		s.have[i] = true
 		n++
 	}
+	changed := s.feedRelays(m, now)
+	for _, r := range s.dev.Relays {
+		if _, ok := relayValue(r, m); ok {
+			n++
+		}
+	}
 	if n > 0 {
 		s.last = now
 	}
-	return n, nil
+	return n, changed, nil
+}
+
+// GetRequest is the zigbee2mqtt /get payload that makes the device report again (nil = nothing to ask):
+// the properties in Device.Get, else the relay properties.
+func (s *State) GetRequest() map[string]any {
+	props := s.dev.Get
+	if len(props) == 0 {
+		for _, r := range s.dev.Relays {
+			props = append(props, r.Property)
+		}
+	}
+	if len(props) == 0 {
+		return nil
+	}
+	m := map[string]any{}
+	for _, p := range props {
+		m[p] = ""
+	}
+	return m
 }
 
 func number(m map[string]any, k string) (float64, bool) {
@@ -143,7 +170,7 @@ func (s *State) Meta() string {
 		FW      string `json:"fw"`
 		Relays  int    `json:"relays"`
 		Sensors []ms   `json:"sensors"`
-	}{Type: s.dev.Type, FW: s.fw}
+	}{Type: s.dev.Type, FW: s.fw, Relays: len(s.dev.Relays)}
 	for _, sn := range s.dev.Sensors {
 		m.Sensors = append(m.Sensors, ms{sn.Name, sn.Unit, sn.Mult, sn.Reg})
 	}
@@ -188,35 +215,36 @@ func (s *State) Round(now time.Time) []Msg {
 		b.WriteString("}")
 		out = append(out, Msg{Sub: "out/sensors/" + s.dev.Group, Payload: b.String()})
 	}
+	out = append(out, s.relayRound(now)...)
 	out = append(out, Msg{Sub: "out/time_up", Payload: hms(now.Sub(s.started))})
 	return out
 }
 
-// Command handles one in/params message and returns the out/info answer ("" = no answer),
-// with the donoff2 rules: questions ("sh x") have no anti-flood; anything else is a command, checked
-// against FloodGap; this device has nothing to set, so name=value is "E:params error".
-func (s *State) Command(in string, now time.Time) string {
+// Command handles one in/params message with the donoff2 rules: questions ("sh x") have no anti-flood;
+// anything else is a command, checked against FloodGap. r<N>1 / r<N>0 switch a relay through zigbee2mqtt
+// (Reply.Set); name=value settings are not supported yet: "E:params error".
+func (s *State) Command(in string, now time.Time) Reply {
 	in = strings.TrimSpace(in)
 	in = strings.TrimSuffix(in, ";")
 	if in == "" {
-		return ""
+		return Reply{Relay: -1}
 	}
 	if q, ok := strings.CutPrefix(in, "sh "); ok {
-		return s.show(strings.TrimSpace(q), now)
+		return Reply{Info: s.show(strings.TrimSpace(q), now), Relay: -1}
 	}
 	s.mu.Lock()
-	flood := s.cmded && now.Sub(s.lastCmd) < FloodGap
-	if !flood {
-		s.cmded, s.lastCmd = true, now
+	defer s.mu.Unlock()
+	if s.cmded && now.Sub(s.lastCmd) < FloodGap {
+		return Reply{Info: "DDOS CHECK", Relay: -1}
 	}
-	s.mu.Unlock()
-	if flood {
-		return "DDOS CHECK"
+	s.cmded, s.lastCmd = true, now
+	if r, ok := s.relayCommand(in, now); ok {
+		return r
 	}
 	if strings.Contains(in, "=") {
-		return "E:params error"
+		return Reply{Info: "E:params error", Relay: -1}
 	}
-	return "no command"
+	return Reply{Info: "no command", Relay: -1}
 }
 
 func (s *State) show(what string, now time.Time) string {
@@ -226,6 +254,9 @@ func (s *State) show(what string, now time.Time) string {
 		if what == sn.Name {
 			return what + "=" + s.text(i, now)
 		}
+	}
+	if a, ok := s.relayShow(what); ok {
+		return a
 	}
 	switch what {
 	case "time":
