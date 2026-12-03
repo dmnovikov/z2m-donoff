@@ -33,6 +33,8 @@ type State struct {
 	raw     []int64 // donoff raw values, by sensor
 	have    []bool
 	relays  []relayState
+	sched   Schedule  // clock rules of the relays (schedule.go)
+	store   string    // where sched is saved, "" = nowhere
 	last    time.Time // the last zigbee2mqtt message
 	lastCmd time.Time
 	cmded   bool
@@ -40,8 +42,12 @@ type State struct {
 
 // NewState for one device; fw goes to out/meta.
 func NewState(d *Device, fw string, now time.Time) *State {
-	return &State{dev: d, fw: fw, started: now, Synced: ClockSynced, raw: make([]int64, len(d.Sensors)), have: make([]bool, len(d.Sensors)),
-		relays: make([]relayState, len(d.Relays))}
+	s := &State{dev: d, fw: fw, started: now, Synced: ClockSynced, raw: make([]int64, len(d.Sensors)), have: make([]bool, len(d.Sensors)),
+		relays: make([]relayState, len(d.Relays)), sched: defaultSchedule()}
+	for i := range s.relays {
+		s.relays[i].lastHour = noHour
+	}
+	return s
 }
 
 // Prefix of the device topics: /<user>/<dev_id>/
@@ -225,6 +231,7 @@ func (s *State) Round(now time.Time) []Msg {
 // (Reply.Set); name=value settings are not supported yet: "E:params error".
 func (s *State) Command(in string, now time.Time) Reply {
 	in = strings.TrimSpace(in)
+	save := strings.HasSuffix(in, ";") // donoff2: ";" at the end saves a name=value setting
 	in = strings.TrimSuffix(in, ";")
 	if in == "" {
 		return Reply{Relay: -1}
@@ -241,8 +248,31 @@ func (s *State) Command(in string, now time.Time) Reply {
 	if r, ok := s.relayCommand(in, now); ok {
 		return r
 	}
-	if strings.Contains(in, "=") {
-		return Reply{Info: "E:params error", Relay: -1}
+	switch in {
+	case "save":
+		if err := s.save(); err != nil {
+			return Reply{Info: "E:save " + err.Error(), Relay: -1}
+		}
+		return Reply{Relay: -1}
+	case "resethour1", "resethour2":
+		i := int(in[len(in)-1] - '1')
+		if i >= len(s.relays) {
+			return Reply{Info: "I:R" + in[len(in)-1:] + "=DISABLED", Relay: -1}
+		}
+		s.relays[i].lastHour = noHour
+		return Reply{Info: "I: R" + in[len(in)-1:] + " lschm last hour is reseted", Relay: -1}
+	}
+	if name, val, ok := strings.Cut(in, "="); ok {
+		r, set, known := s.schedSet(strings.TrimSpace(name), strings.TrimSpace(val), now)
+		if !known {
+			return Reply{Info: "E:params error", Relay: -1}
+		}
+		if set && save {
+			if err := s.save(); err != nil {
+				r.Info += " (E:save " + err.Error() + ")"
+			}
+		}
+		return r
 	}
 	return Reply{Info: "no command", Relay: -1}
 }
@@ -256,6 +286,9 @@ func (s *State) show(what string, now time.Time) string {
 		}
 	}
 	if a, ok := s.relayShow(what); ok {
+		return a
+	}
+	if a := s.schedShow(what); a != "" {
 		return a
 	}
 	switch what {

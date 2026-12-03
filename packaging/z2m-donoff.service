@@ -8,6 +8,7 @@ ExecStart=/usr/bin/z2m-donoff -config /etc/z2m-donoff/config.json
 Restart=always
 RestartSec=5
 DynamicUser=yes
+StateDirectory=z2m-donoff
 LoadCredential=target.pass:/etc/z2m-donoff/target.pass
 
 [Install]

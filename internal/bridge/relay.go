@@ -17,6 +17,15 @@ type relayState struct {
 	pending bool      // a command is waiting for the confirmation
 	want    bool      //
 	sentAt  time.Time //
+	reason  string    // why the command was sent: goes to out/log with the change, as donoff2
+	silent  bool      // the bridge's own command (schedule, aofs): no I:R1= answer in out/info
+
+	lastHour int       // the hour the schedule last turned the relay on (aofs: once per hour), noHour = none
+	hadTime  bool      // the clock was synced at the last Tick
+	ticked   bool      // Tick has run: hadTime means something
+	autoAt   time.Time // the last command of the clock rules
+	autoWant bool      //
+	autoFail bool      // that command was not confirmed
 }
 
 // Reply of a command: the out/info answer and, for a relay command, what to publish to zigbee2mqtt/<dev>/set.
@@ -58,12 +67,21 @@ func (s *State) feedRelays(m map[string]any, now time.Time) (changed []Msg) {
 		if !st.known || st.on != on {
 			st.since = now
 			changed = append(changed, Msg{Sub: "out/relays/" + r.Name, Payload: b01(on)})
+			if st.known { // "L:r1:ON, lschm,on" as donoff2; a change nobody here asked for came from the device
+				reason := "zigbee"
+				if st.pending && st.want == on {
+					reason = st.reason
+				}
+				changed = append(changed, Msg{Sub: "out/log", Payload: "L:" + r.Name + ":" + onOff(on) + ", " + reason})
+			}
 		}
 		st.known, st.on = true, on
 		if st.pending && st.want == on {
-			st.pending = false
-			a, _ := s.relayShow(r.Name)
-			changed = append(changed, Msg{Sub: "out/info", Payload: a})
+			st.pending, st.autoFail = false, false
+			if !st.silent {
+				a, _ := s.relayShow(r.Name)
+				changed = append(changed, Msg{Sub: "out/info", Payload: a})
+			}
 		}
 	}
 	return changed
@@ -85,7 +103,7 @@ func (s *State) relayCommand(in string, now time.Time) (Reply, bool) {
 		v = r.On
 	}
 	st := &s.relays[i]
-	st.pending, st.want, st.sentAt = true, want, now
+	st.pending, st.want, st.sentAt, st.reason, st.silent = true, want, now, "from publisher", false
 	return Reply{Set: map[string]any{r.Property: v}, Relay: i}, true
 }
 
@@ -98,6 +116,7 @@ func (s *State) Unconfirmed(i int, now time.Time) string {
 		return ""
 	}
 	st.pending = false
+	st.autoFail = st.silent
 	return fmt.Sprintf("E:R%d no answer from zigbee", i+1)
 }
 
@@ -151,6 +170,13 @@ func (s *State) relayRound(now time.Time) []Msg {
 		}
 	}
 	return out
+}
+
+func onOff(b bool) string {
+	if b {
+		return "ON"
+	}
+	return "OFF"
 }
 
 func b01(b bool) string {

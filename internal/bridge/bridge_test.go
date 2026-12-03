@@ -223,7 +223,8 @@ func TestPlugRelay(t *testing.T) {
 		t.Fatalf("r10: %+v", rep)
 	}
 	_, ch, _ = s.Feed([]byte(`{"state":"OFF"}`), t1.Add(time.Second))
-	if len(ch) != 2 || ch[0] != (Msg{Sub: "out/relays/r1", Payload: "0"}) || ch[1] != (Msg{Sub: "out/info", Payload: "I:R1=OFF"}) {
+	if len(ch) != 3 || ch[0] != (Msg{Sub: "out/relays/r1", Payload: "0"}) || ch[1] != (Msg{Sub: "out/log", Payload: "L:r1:OFF, from publisher"}) ||
+		ch[2] != (Msg{Sub: "out/info", Payload: "I:R1=OFF"}) {
 		t.Errorf("off: %v", ch)
 	}
 	if _, ch, _ = s.Feed([]byte(`{"state":"OFF"}`), t1.Add(2*time.Second)); len(ch) != 0 {
@@ -287,5 +288,217 @@ func TestRelayAlreadyInState(t *testing.T) {
 	_, ch, _ := s.Feed([]byte(`{"state":"ON"}`), t0.Add(2*time.Second))
 	if len(ch) != 1 || ch[0] != (Msg{Sub: "out/info", Payload: "I:R1=ON"}) {
 		t.Errorf("%v", ch)
+	}
+}
+
+// plugAt: a plug with a known state at t (UTC), clock synced, tz 0 so the hour is the UTC hour.
+func plugAt(t *testing.T, on bool, at time.Time) *State {
+	s := newState(plugDevice(t), "test", at)
+	s.sched.TZ = 0
+	st := "OFF"
+	if on {
+		st = "ON"
+	}
+	s.Feed([]byte(`{"state":"`+st+`"}`), at)
+	return s
+}
+
+// confirm feeds the state a Reply asked for, as the device would.
+func confirm(s *State, r Reply, at time.Time) []Msg {
+	_, ch, _ := s.Feed([]byte(`{"state":"`+r.Set["state"].(string)+`"}`), at)
+	return ch
+}
+
+func TestScheduleSettings(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	s := plugAt(t, false, t0)
+	at := t0
+	cmd := func(in string) Reply { at = at.Add(2 * time.Second); return s.Command(in, at) }
+	for _, c := range []struct{ in, want string }{
+		{"lschm=5", "N:lschm=5"}, {"schm1=7", "N:schm1=7"}, {"lschm=21", "E:params error"}, {"lschm=99", "N:lschm=99"},
+		{"aofs=30", "N:aofs=30"}, {"aofs=1201", "E:params error"}, {"aofs=x", "E:not set, INT wait"},
+		{"nosync1=2", "E:params error"}, {"nosync1=y", "E:not set, 01 wait"}, {"tz=5", "N:tz=5"},
+		{"cschm1=0", "N:CCSCM1=0"}, {"cschm1=7:1", "N:V[7]=1"}, {"cschm1=24:1", "E:params error"},
+		{"om2=101", "E:Var error"}, {"om2=000000000000000000000011", "N:ONOFFMATRIX saved"}, {"ctempl=20", "E:params error"},
+		{"resethour1", "I: R1 lschm last hour is reseted"}, {"resethour2", "I:R2=DISABLED"},
+	} {
+		if a := cmd(c.in).Info; a != c.want {
+			t.Errorf("%s -> %q, want %q", c.in, a, c.want)
+		}
+	}
+	for q, want := range map[string]string{
+		"sh lschm": "lschm=99", "sh schm1": "schm1=99", "sh aofs": "aofs=30", "sh schma": "schma=99:30", "sh tz": "tz=5",
+		"sh cschm1": "0000 0001 0000 0000 0000 0000", "sh cschm2": "0000 0000 0000 0000 0000 0011", "sh nosync1": "nosync1=0",
+	} {
+		if a := s.Command(q, at).Info; a != want {
+			t.Errorf("%s -> %q, want %q", q, a, want)
+		}
+	}
+}
+
+func TestScheduleSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "donoff_plugzb1.json")
+	t0 := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	s := plugAt(t, false, t0)
+	if err := s.LoadSchedule(path); err != nil {
+		t.Fatal(err)
+	}
+	s.Command("lschm=5", t0)
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("saved without ; or save")
+	}
+	s.Command("aofs=20;", t0.Add(2*time.Second))
+	s2 := plugAt(t, false, t0)
+	if err := s2.LoadSchedule(path); err != nil {
+		t.Fatal(err)
+	}
+	if a := s2.Command("sh schma", t0).Info; a != "schma=5:20" {
+		t.Errorf("after ; %q", a)
+	}
+	s.Command("tz=4", t0.Add(4*time.Second))
+	s.Command("save", t0.Add(6*time.Second))
+	s3 := plugAt(t, false, t0)
+	s3.LoadSchedule(path)
+	if a := s3.Command("sh tz", t0).Info; a != "tz=4" {
+		t.Errorf("after save %q", a)
+	}
+}
+
+func TestScheduleRuns(t *testing.T) {
+	// scheme 5 = hours 7..22
+	t0 := time.Date(2026, 12, 3, 6, 59, 0, 0, time.UTC)
+	s := plugAt(t, false, t0)
+	s.Command("lschm=5", t0)
+	if a := s.Tick(t0); len(a) != 0 {
+		t.Fatalf("hour 6 is off: %v", a)
+	}
+	t1 := t0.Add(time.Minute) // 07:00
+	a := s.Tick(t1)
+	if len(a) != 1 || a[0].Set["state"] != "ON" {
+		t.Fatalf("07:00 on: %v", a)
+	}
+	if len(s.Tick(t1.Add(time.Second))) != 0 {
+		t.Error("a second command while the first waits")
+	}
+	ch := confirm(s, a[0], t1.Add(time.Second))
+	if len(ch) != 2 || ch[1] != (Msg{Sub: "out/log", Payload: "L:r1:ON, lschm,on"}) {
+		t.Errorf("own command: log, no info answer: %v", ch)
+	}
+	// manual off inside an "on" hour without aofs: the schedule turns it back on
+	r := s.Command("r10", t1.Add(10*time.Second))
+	confirm(s, r, t1.Add(11*time.Second))
+	if a = s.Tick(t1.Add(12 * time.Second)); len(a) != 1 || a[0].Set["state"] != "ON" {
+		t.Errorf("back on: %v", a)
+	}
+	confirm(s, a[0], t1.Add(13*time.Second))
+	// 23:00 is off
+	t2 := time.Date(2026, 12, 3, 23, 0, 0, 0, time.UTC)
+	if a = s.Tick(t2); len(a) != 1 || a[0].Set["state"] != "OFF" {
+		t.Errorf("23:00 off: %v", a)
+	}
+}
+
+func TestScheduleAofs(t *testing.T) {
+	// lschm=2 (always) + aofs=30: on once at the start of every hour, off after 30 s, not again that hour
+	t0 := time.Date(2026, 12, 3, 9, 0, 5, 0, time.UTC)
+	s := plugAt(t, false, t0)
+	s.Command("lschm=2", t0)
+	s.Command("aofs=30", t0.Add(2*time.Second))
+	a := s.Tick(t0.Add(3 * time.Second))
+	if len(a) != 1 || a[0].Set["state"] != "ON" {
+		t.Fatalf("on: %v", a)
+	}
+	confirm(s, a[0], t0.Add(4*time.Second))
+	if a = s.Tick(t0.Add(20 * time.Second)); len(a) != 0 {
+		t.Errorf("too early: %v", a)
+	}
+	a = s.Tick(t0.Add(35 * time.Second))
+	if len(a) != 1 || a[0].Set["state"] != "OFF" {
+		t.Fatalf("aofs off: %v", a)
+	}
+	ch := confirm(s, a[0], t0.Add(36*time.Second))
+	if ch[1].Payload != "L:r1:OFF, aofs,off" {
+		t.Errorf("%v", ch)
+	}
+	if a = s.Tick(t0.Add(10 * time.Minute)); len(a) != 0 {
+		t.Errorf("again in the same hour: %v", a)
+	}
+	if a = s.Tick(time.Date(2026, 12, 3, 10, 0, 1, 0, time.UTC)); len(a) != 1 || a[0].Set["state"] != "ON" {
+		t.Errorf("next hour: %v", a)
+	}
+}
+
+func TestScheduleNoClock(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	s := plugAt(t, true, t0)
+	s.Synced = func() bool { return false }
+	s.Command("lschm=5", t0)
+	if a := s.Tick(t0); len(a) != 1 || a[0].Set["state"] != "OFF" {
+		t.Errorf("nosync1=0 -> off: %v", a)
+	}
+	s2 := plugAt(t, false, t0)
+	s2.Synced = func() bool { return false }
+	s2.Command("lschm=5", t0)
+	s2.Command("nosync1=1", t0.Add(2*time.Second))
+	if a := s2.Tick(t0); len(a) != 1 || a[0].Set["state"] != "ON" {
+		t.Errorf("nosync1=1 -> on: %v", a)
+	}
+}
+
+func TestScheduleZeroTurnsOff(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	s := plugAt(t, true, t0)
+	r := s.Command("lschm=0", t0)
+	if r.Info != "N:lschm=0" || r.Set["state"] != "OFF" {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestScheduleTZ(t *testing.T) {
+	// 04:00 UTC is 07:00 at tz=3 (the default): scheme 5 is on
+	t0 := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
+	s := newState(plugDevice(t), "test", t0)
+	s.Feed([]byte(`{"state":"OFF"}`), t0)
+	s.Command("lschm=5", t0)
+	if a := s.Tick(t0); len(a) != 1 || a[0].Set["state"] != "ON" {
+		t.Errorf("%v", a)
+	}
+}
+
+func TestScheduleBackoff(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	s := plugAt(t, false, t0)
+	s.Command("lschm=2", t0)
+	if a := s.Tick(t0); len(a) != 1 {
+		t.Fatal(a)
+	}
+	if e := s.Unconfirmed(0, t0.Add(ConfirmWait)); e == "" {
+		t.Fatal("no error")
+	}
+	if a := s.Tick(t0.Add(ConfirmWait + time.Second)); len(a) != 0 {
+		t.Errorf("retried at once: %v", a)
+	}
+	if a := s.Tick(t0.Add(ConfirmWait*6 + time.Second)); len(a) != 1 {
+		t.Errorf("no retry later: %v", a)
+	}
+}
+
+func TestScheduleClockJump(t *testing.T) {
+	// scheme 2 + aofs: the clock gets synced in the middle of an hour: not a new hour, no watering now
+	t0 := time.Date(2026, 12, 3, 9, 20, 0, 0, time.UTC)
+	s := plugAt(t, false, t0)
+	synced := false
+	s.Synced = func() bool { return synced }
+	s.Command("lschm=2", t0)
+	s.Command("aofs=30", t0.Add(2*time.Second))
+	s.Tick(t0) // no clock: scheme 2 needs none, on
+	s2 := plugAt(t, false, t0)
+	s2.Synced = func() bool { return synced }
+	s2.Command("aofs=30", t0)
+	s2.Tick(t0) // no scheme yet: nothing
+	s2.Command("lschm=2", t0.Add(2*time.Second))
+	synced = true
+	if a := s2.Tick(t0.Add(3 * time.Second)); len(a) != 0 {
+		t.Errorf("clock jump is not a new hour: %v", a)
 	}
 }

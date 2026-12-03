@@ -61,10 +61,11 @@ type Device struct {
 
 // Config of the bridge.
 type Config struct {
-	Source   Broker   `json:"source"`             // the zigbee2mqtt broker
-	Target   Broker   `json:"target"`             // the donoff broker
-	Base     string   `json:"base_topic"`         // zigbee2mqtt base topic, "zigbee2mqtt" if omitted
-	Interval int      `json:"interval,omitempty"` // seconds between rounds, 10 if omitted
+	Source   Broker   `json:"source"`              // the zigbee2mqtt broker
+	Target   Broker   `json:"target"`              // the donoff broker
+	Base     string   `json:"base_topic"`          // zigbee2mqtt base topic, "zigbee2mqtt" if omitted
+	Interval int      `json:"interval,omitempty"`  // seconds between rounds, 10 if omitted
+	StateDir string   `json:"state_dir,omitempty"` // saved settings (schedules), /var/lib/z2m-donoff if omitted
 	Devices  []Device `json:"devices"`
 }
 
@@ -121,6 +122,9 @@ func (c *Config) check() error {
 	}
 	if c.Interval == 0 {
 		c.Interval = 10
+	}
+	if c.StateDir == "" {
+		c.StateDir = "/var/lib/z2m-donoff"
 	}
 	if c.Interval < 1 || c.Interval > 3600 {
 		return errors.New("interval must be 1..3600")

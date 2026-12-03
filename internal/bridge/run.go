@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -52,6 +53,24 @@ func (t *target) round() {
 	}
 }
 
+// send carries out a Reply: the answer, the /set to zigbee2mqtt and the confirmation check.
+func (t *target) send(src mqtt.Client, r Reply) {
+	if r.Info != "" {
+		t.pub(Msg{Sub: "out/info", Payload: r.Info})
+	}
+	if r.Set != nil {
+		zpub(src, t.topic+"/set", r.Set)
+	}
+	if r.Relay >= 0 && r.Set != nil {
+		i := r.Relay
+		time.AfterFunc(ConfirmWait, func() {
+			if e := t.st.Unconfirmed(i, time.Now()); e != "" {
+				t.pub(Msg{Sub: "out/info", Payload: e})
+			}
+		})
+	}
+}
+
 // zpub publishes a JSON payload to zigbee2mqtt/<device>/<sub> (set, get).
 func zpub(src mqtt.Client, topic string, v map[string]any) {
 	b, _ := json.Marshal(v)
@@ -95,6 +114,11 @@ func Run(ctx context.Context, c *Config, fw string) error {
 	for i := range c.Devices {
 		d := &c.Devices[i]
 		t := &target{st: NewState(d, fw, now), topic: c.Base + "/" + d.Z2M}
+		if len(d.Relays) > 0 {
+			if err := t.st.LoadSchedule(filepath.Join(c.StateDir, d.User+"_"+d.DevID+".json")); err != nil {
+				return err
+			}
+		}
 		id := d.ClientID
 		if id == "" {
 			id = "z2m-donoff-" + d.DevID + "-" + host()
@@ -106,20 +130,7 @@ func Run(ctx context.Context, c *Config, fw string) error {
 				in := string(m.Payload())
 				r := t.st.Command(in, time.Now())
 				log.Printf("%s in/params %q -> %q %v", t.st.Prefix(), in, r.Info, r.Set)
-				if r.Info != "" {
-					go t.pub(Msg{Sub: "out/info", Payload: r.Info})
-				}
-				if r.Set != nil {
-					go zpub(src, t.topic+"/set", r.Set)
-				}
-				if r.Relay >= 0 {
-					i := r.Relay
-					time.AfterFunc(ConfirmWait, func() {
-						if e := t.st.Unconfirmed(i, time.Now()); e != "" {
-							t.pub(Msg{Sub: "out/info", Payload: e})
-						}
-					})
-				}
+				go t.send(src, r)
 			})
 			go func() {
 				t.pub(Msg{Sub: "out/status", Payload: "online", Retained: true})
@@ -136,6 +147,8 @@ func Run(ctx context.Context, c *Config, fw string) error {
 
 	tick := time.NewTicker(time.Duration(c.Interval) * time.Second)
 	defer tick.Stop()
+	clock := time.NewTicker(time.Second) // the clock rules (schedule.go)
+	defer clock.Stop()
 	polled := make([]time.Time, len(ts))
 	for i := range polled {
 		polled[i] = now
@@ -149,6 +162,16 @@ func Run(ctx context.Context, c *Config, fw string) error {
 			}
 			src.Disconnect(500)
 			return nil
+		case n := <-clock.C:
+			if !src.IsConnectionOpen() {
+				continue
+			}
+			for _, t := range ts {
+				for _, r := range t.st.Tick(n) {
+					log.Printf("%s clock rule %v", t.st.Prefix(), r.Set)
+					go t.send(src, r)
+				}
+			}
 		case n := <-tick.C:
 			for i, t := range ts {
 				t.round()
