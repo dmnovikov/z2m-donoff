@@ -320,6 +320,9 @@ func (s *State) thermoSet(name, val string, now time.Time) (r Reply, set, ok boo
 		if v == "-" {
 			v = ""
 		}
+		if v == "rsensor" || v == "remote" { // the remote sensor by the name of its setting
+			v = "temp_remote"
+		}
 		w := v
 		if w == "" {
 			w = tsensorDefault
@@ -329,7 +332,10 @@ func (s *State) thermoSet(name, val string, now time.Time) (r Reply, set, ok boo
 			return r, false, true
 		}
 		if _, _, found := s.tempValue(w, now); !found {
-			r.Info = "E:no such sensor"
+			r.Info = "E:no such sensor, tsensors=" + strings.Join(s.tempNames(), ",")
+			if w == "temp_remote" {
+				r.Info = "E:no such sensor, rsensor=dev/value first"
+			}
 			return r, false, true
 		}
 		s.sched.Tsensor = v

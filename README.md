@@ -77,7 +77,7 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
 
 Ответы — как у прошивки: `N:lschm=5`, `N:V[7]=1`, `N:CCSCM1=1`, `N:ONOFFMATRIX saved`, `E:params error`,
 `E:not set, INT wait`. Настройки сохраняются, как у прошивки, только с `;` в конце (`lschm=5;`) или
-командой `save` — в `state_dir` (по умолчанию `/var/lib/z2m-donoff`, файл `<user>_<dev_id>.json`).
+командой `save` (ответ `N: saved` / `E: not saved`) — в `state_dir` (по умолчанию `/var/lib/z2m-donoff`, файл `<user>_<dev_id>.json`).
 
 Пока устройство пропало, расписание и `aofs` команд ему не шлют. Ограничение: расписание живёт в мосту. Если пропадёт связь Zigbee или остановится мост, устройство
 останется в последнем состоянии.
@@ -95,7 +95,7 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
 | `ctempl`, `dtempl`, `ntempl`, `atempl=` (все три) | уровни: меньше 100 — градусы, иначе сотые (`2150` = 21.5) |
 | `tdelta=N` | гистерезис: меньше 50 — десятые, иначе сотые; по умолчанию 10 = 1 °C |
 | `tmatrix=22`, `tmatrix=<час>:<уровень>` | уровни по часам для `hotter=2` |
-| `tsensor=<имя>` / `tsensor=-` | какую температуру держать: датчик устройства с `unit` `C` или `temp_remote`; по умолчанию `temp_out` |
+| `tsensor=<имя>` / `tsensor=-` | какую температуру держать: датчик устройства с `unit` `C` или `temp_remote` (можно `tsensor=rsensor`); по умолчанию `temp_out`; список — `sh tsensors` |
 | `rsensor=<dev>/<значение>` / `rsensor=-` | `temp_remote` — температура другого устройства того же пользователя на брокере DONOFF, например `rsensor=napic/temp_out` |
 | `rtimeout=S` | 10–3600 с, по умолчанию 120: без новых значений дольше — `temp_remote` потерян |
 | `sh rsensor` | источник и что от него пришло: `rsensor=napic/temp_out, val=21.50, age=4s` (+ `source offline`, `stale`, `source error`) — сверить с самим датчиком |

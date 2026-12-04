@@ -525,7 +525,7 @@ func TestThermoSettings(t *testing.T) {
 	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	s, cmd := thermoPlug(t, t0, "22.88")
 	for _, c := range []struct{ in, want string }{
-		{"tsensor=temp_x", "E:no such sensor"}, {"tsensor=temp_remote", "N:tsensor=temp_remote"},
+		{"tsensor=temp_x", "E:no such sensor, tsensors=temp_remote"}, {"tsensor=rsensor", "N:tsensor=temp_remote"}, {"tsensor=temp_remote", "N:tsensor=temp_remote"},
 		{"rsensor=plugzb1/x", "E:rsensor of itself"}, {"rsensor=a b", "E:params error, rsensor=dev/value"},
 		{"atempl=21", "N:C=21,D=21,N=21 dT=10"}, {"tdelta=5", "N:tdelta=5"}, {"tmatrix=7:25", "N:V[7]=25"},
 		{"tmatrix=x", "E:params error"}, {"termostat=1", "E:params error, only termostat=0"},
@@ -637,7 +637,9 @@ func TestThermoSaved(t *testing.T) {
 	s.LoadSchedule(path)
 	cmd("tsensor=temp_remote")
 	cmd("hotter=1")
-	cmd("save")
+	if a := cmd("save").Info; a != "N: saved" {
+		t.Errorf("save: %q", a)
+	}
 	s2 := plugAt(t, false, t0)
 	s2.LoadSchedule(path)
 	if a := s2.Command("sh rsensor", t0).Info; a != "rsensor=napic/temp_out, no data yet" {

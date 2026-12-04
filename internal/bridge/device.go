@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -264,11 +265,12 @@ func (s *State) Command(in string, now time.Time) Reply {
 		return r
 	}
 	switch in {
-	case "save":
+	case "save": // the answers of donoff2 (ddevice.h)
 		if err := s.save(); err != nil {
-			return Reply{Info: "E:save " + err.Error(), Relay: -1}
+			log.Printf("%s save: %v", s.Prefix(), err)
+			return Reply{Info: "E: not saved", Relay: -1}
 		}
-		return Reply{Relay: -1}
+		return Reply{Info: "N: saved", Relay: -1}
 	case "resethour1", "resethour2":
 		i := int(in[len(in)-1] - '1')
 		if i >= len(s.relays) {
