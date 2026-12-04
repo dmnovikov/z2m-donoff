@@ -539,7 +539,7 @@ func TestThermoSettings(t *testing.T) {
 	for q, want := range map[string]string{
 		"sh hotter": "hotter=0", "sh cooler": "cooler=1", "sh termostat": "termostat=1", "sh tls": "C=21,D=21,N=21 dT=5",
 		"sh tsensor": "tsensor=temp_remote", "sh tsensors": "tsensors=temp_remote", "sh temp_remote": "temp_remote=22.88",
-		"sh rsensor": "rsensor=napic/temp_out, age=0s",
+		"sh rsensor": "rsensor=napic/temp_out, val=22.88, age=0s",
 	} {
 		if a := s.Command(q, t0).Info; a != want {
 			t.Errorf("%s -> %q, want %q", q, a, want)

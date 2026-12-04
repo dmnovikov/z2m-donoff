@@ -393,11 +393,25 @@ func (s *State) thermoShow(what string, now time.Time) string {
 		if s.sched.Rsensor == "" {
 			return "rsensor=-"
 		}
+		// the value as received, to compare with the source: rsensor=napic/temp_out, val=21.50, age=4s
 		t := "rsensor=" + s.sched.Rsensor
-		if r := s.remoteNow(); !r.have {
-			t += ", no data yet"
+		r := s.remoteNow()
+		if r == nil || !r.have {
+			return t + ", no data yet"
+		}
+		if r.bad {
+			t += ", val=error"
 		} else {
-			t += ", age=" + strconv.Itoa(int(now.Sub(r.got)/time.Second)) + "s"
+			t += ", val=" + format(r.v, 100)
+		}
+		t += ", age=" + strconv.Itoa(int(now.Sub(r.got)/time.Second)) + "s"
+		switch s.remoteProblem(now) {
+		case remoteOffline:
+			t += ", source offline"
+		case remoteStale:
+			t += ", stale"
+		case remoteSourceError:
+			t += ", source error"
 		}
 		return t
 	case "temp_remote":

@@ -98,7 +98,8 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
 | `tsensor=<имя>` / `tsensor=-` | какую температуру держать: датчик устройства с `unit` `C` или `temp_remote`; по умолчанию `temp_out` |
 | `rsensor=<dev>/<значение>` / `rsensor=-` | `temp_remote` — температура другого устройства того же пользователя на брокере DONOFF, например `rsensor=napic/temp_out` |
 | `rtimeout=S` | 10–3600 с, по умолчанию 120: без новых значений дольше — `temp_remote` потерян |
-| `sh termostat`, `sh tls`, `sh tsensor`, `sh tsensors`, `sh rsensor`, `sh temp_remote`, `sh tmatrix` | |
+| `sh rsensor` | источник и что от него пришло: `rsensor=napic/temp_out, val=21.50, age=4s` (+ `source offline`, `stale`, `source error`) — сверить с самим датчиком |
+| `sh termostat`, `sh tls`, `sh tsensor`, `sh tsensors`, `sh temp_remote`, `sh tmatrix` | |
 
 Нагрев: реле включается ниже уровня, выключается от уровня + `tdelta`; охлаждение — наоборот. Нет значения
 датчика (`-127`, источник `offline`, нет данных дольше `rtimeout`) — реле выключается, в `out/log` одна
