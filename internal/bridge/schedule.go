@@ -30,10 +30,27 @@ type Schedule struct {
 	NoSync [2]int32  `json:"nosync"` // a scheme without a synced clock: 0 relay off, 1 relay on
 	Cschm  [2]uint32 `json:"cschm"`  // custom schemes 99 and 100
 	TZ     int32     `json:"tz"`     // hours from UTC for the hour of the schemes
+
+	// the thermostat of relay 1 (thermo.go)
+	Hotter   int32     `json:"hotter"`   // 1 day/night levels, 2 the level of every hour (tmatrix)
+	Cooler   int32     `json:"cooler"`   //
+	Ctempl   int32     `json:"ctempl"`   // levels: < 100 degrees, otherwise 1/100; C without a clock,
+	Dtempl   int32     `json:"dtempl"`   // D day and N night by cschm1
+	Ntempl   int32     `json:"ntempl"`   //
+	Tdelta   int32     `json:"tdelta"`   // < 50 tenths, otherwise 1/100
+	Tmatrix  [24]int32 `json:"tmatrix"`  //
+	Tsensor  string    `json:"tsensor"`  // the value the thermostat follows, "" = temp_out
+	Rsensor  string    `json:"rsensor"`  // temp_remote from <dev>/<value> of another device, "" = none
+	Rtimeout int32     `json:"rtimeout"` // seconds without a message of rsensor: temp_remote is lost
 }
 
 func defaultSchedule() Schedule {
-	return Schedule{Cschm: [2]uint32{0b000000000011111111111100, 0b111111111111100000000000}, TZ: 3}
+	s := Schedule{Cschm: [2]uint32{0b000000000011111111111100, 0b111111111111100000000000}, TZ: 3,
+		Ctempl: 20, Dtempl: 18, Ntempl: 21, Tdelta: 10, Rtimeout: 120}
+	for i := range s.Tmatrix {
+		s.Tmatrix[i] = 22
+	}
+	return s
 }
 
 func validScheme(n int64) bool { return (n >= 0 && n <= 20) || n == 99 || n == 100 }
@@ -78,18 +95,32 @@ type schedParam struct {
 	names  []string
 	v      func(*Schedule) *int32
 	lo, hi int64
-	scheme bool // must be a valid scheme number; 0 turns its relay off
+	kind   int // what else setting it does, as dcommands.h apply
 	relay  int
 }
 
+const (
+	kPlain  = iota
+	kScheme // must be a valid scheme number; 0 turns its relay off; > 0 on relay 1 ends the thermostat
+	kHotter
+	kCooler
+)
+
 var schedParams = []schedParam{
-	{[]string{"aofs", "aofs1"}, func(s *Schedule) *int32 { return &s.Aofs[0] }, 0, 1200, false, 0},
-	{[]string{"aofs2", "a2ofs"}, func(s *Schedule) *int32 { return &s.Aofs[1] }, 0, 1200, false, 1},
-	{[]string{"lschm", "lschm1", "schm1"}, func(s *Schedule) *int32 { return &s.Lschm[0] }, 0, 100, true, 0},
-	{[]string{"lschm2", "l2schm", "schm2"}, func(s *Schedule) *int32 { return &s.Lschm[1] }, 0, 100, true, 1},
-	{[]string{"nosync1"}, func(s *Schedule) *int32 { return &s.NoSync[0] }, 0, 1, false, 0},
-	{[]string{"nosync2"}, func(s *Schedule) *int32 { return &s.NoSync[1] }, 0, 1, false, 1},
-	{[]string{"tz"}, func(s *Schedule) *int32 { return &s.TZ }, -15, 15, false, -1},
+	{[]string{"aofs", "aofs1"}, func(s *Schedule) *int32 { return &s.Aofs[0] }, 0, 1200, kPlain, 0},
+	{[]string{"aofs2", "a2ofs"}, func(s *Schedule) *int32 { return &s.Aofs[1] }, 0, 1200, kPlain, 1},
+	{[]string{"lschm", "lschm1", "schm1"}, func(s *Schedule) *int32 { return &s.Lschm[0] }, 0, 100, kScheme, 0},
+	{[]string{"lschm2", "l2schm", "schm2"}, func(s *Schedule) *int32 { return &s.Lschm[1] }, 0, 100, kScheme, 1},
+	{[]string{"nosync1"}, func(s *Schedule) *int32 { return &s.NoSync[0] }, 0, 1, kPlain, 0},
+	{[]string{"nosync2"}, func(s *Schedule) *int32 { return &s.NoSync[1] }, 0, 1, kPlain, 1},
+	{[]string{"tz"}, func(s *Schedule) *int32 { return &s.TZ }, -15, 15, kPlain, -1},
+	{[]string{"hotter", "h"}, func(s *Schedule) *int32 { return &s.Hotter }, 0, 255, kHotter, 0},
+	{[]string{"cooler"}, func(s *Schedule) *int32 { return &s.Cooler }, 0, 1, kCooler, 0},
+	{[]string{"ctempl"}, func(s *Schedule) *int32 { return &s.Ctempl }, -5000, 10000, kPlain, 0},
+	{[]string{"dtempl"}, func(s *Schedule) *int32 { return &s.Dtempl }, -5000, 10000, kPlain, 0},
+	{[]string{"ntempl"}, func(s *Schedule) *int32 { return &s.Ntempl }, -5000, 10000, kPlain, 0},
+	{[]string{"tdelta"}, func(s *Schedule) *int32 { return &s.Tdelta }, 0, 50000, kPlain, 0},
+	{[]string{"rtimeout"}, func(s *Schedule) *int32 { return &s.Rtimeout }, 10, 3600, kPlain, -1},
 }
 
 func findParam(name string) *schedParam {
@@ -187,6 +218,9 @@ func (s *State) schedSet(name, val string, now time.Time) (r Reply, set, ok bool
 		r.Info = "N:ONOFFMATRIX saved"
 		return r, true, true
 	}
+	if r, set, ok := s.thermoSet(name, val, now); ok {
+		return r, set, ok
+	}
 	p := findParam(name)
 	if p == nil {
 		return r, false, false
@@ -199,19 +233,38 @@ func (s *State) schedSet(name, val string, now time.Time) (r Reply, set, ok bool
 		}
 		return r, false, true
 	}
-	if v < p.lo || v > p.hi || (p.scheme && !validScheme(v)) {
+	if v < p.lo || v > p.hi || (p.kind == kScheme && !validScheme(v)) {
 		r.Info = "E:params error"
 		return r, false, true
 	}
 	*p.v(&s.sched) = int32(v)
 	r.Info = "N:" + name + "=" + strconv.FormatInt(v, 10)
-	if p.scheme && v == 0 && p.relay < len(s.dev.Relays) { // lschm=0: the relay goes off
-		if a, ok := s.drive(p.relay, false, "lschm or hotter=0", now); ok {
-			r.Set, r.Relay = a.Set, a.Relay
+	sc := &s.sched
+	switch p.kind {
+	case kScheme:
+		if v == 0 && p.relay < len(s.dev.Relays) { // lschm=0: the relay goes off
+			if a, ok := s.drive(p.relay, false, "lschm or hotter=0", now); ok {
+				r.Set, r.Relay = a.Set, a.Relay
+			}
 		}
-	}
-	if p.scheme && v > 0 && p.relay < len(s.relays) {
-		s.relays[p.relay].lastHour = noHour
+		if v > 0 && p.relay < len(s.relays) {
+			s.relays[p.relay].lastHour = noHour
+		}
+		if v > 0 && p.relay == 0 {
+			sc.Hotter, sc.Cooler = 0, 0
+		}
+	case kHotter:
+		if v == 1 || v == 2 {
+			sc.Lschm[0], sc.Aofs[0], sc.Cooler = 0, 0, 0
+		} else if v == 0 {
+			s.offFromPublisher(&r, now)
+		}
+	case kCooler:
+		if v != 0 {
+			sc.Lschm[0], sc.Aofs[0], sc.Hotter = 0, 0, 0
+		} else {
+			s.offFromPublisher(&r, now)
+		}
 	}
 	return r, true, true
 }
@@ -240,7 +293,7 @@ const noHour = 24
 // Caller holds mu.
 func (s *State) drive(i int, on bool, reason string, now time.Time) (Reply, bool) {
 	st := &s.relays[i]
-	if !st.known || st.pending || st.on == on {
+	if !st.known || st.pending || st.on == on || s.lost(now) {
 		return Reply{}, false
 	}
 	if st.autoFail && now.Sub(st.autoAt) < ConfirmWait*6 && st.autoWant == on {
@@ -256,17 +309,27 @@ func (s *State) drive(i int, on bool, reason string, now time.Time) (Reply, bool
 	return Reply{Set: map[string]any{r.Property: v}, Relay: i}, true
 }
 
-// Tick runs the clock rules once (call it every second): the schedule, then aofs. It returns the
-// commands to send to zigbee2mqtt.
+// Tick runs the clock rules once (call it every second): the thermostat, the schedule, then aofs. It
+// returns the commands to send to zigbee2mqtt, and out/info / out/log lines.
 func (s *State) Tick(now time.Time) []Reply {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.lost(now) { // nothing to send to a lost device, nothing to say for it
+		return nil
+	}
 	synced := s.Synced()
 	h := s.hour(now)
 	var out []Reply
+	if l := s.remoteLog(now); l != "" {
+		out = append(out, Reply{Log: l, Relay: -1})
+	}
+	out = append(out, s.thermoTick(now, synced, h)...)
 	for i := 0; i < len(s.dev.Relays) && i < 2; i++ {
 		st := &s.relays[i]
 		if !st.known {
+			continue
+		}
+		if i == 0 && s.thermostatOn() { // the schedule and aofs of relay 1 yield to the thermostat
 			continue
 		}
 		if !st.ticked { // as donoff2: "had time" is what the clock was when the rule began

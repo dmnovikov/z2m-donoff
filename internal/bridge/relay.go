@@ -35,6 +35,7 @@ type Reply struct {
 	Info  string         // "" = no answer now
 	Set   map[string]any // nil = nothing to send
 	Relay int            // index of the relay waiting for the confirmation, -1 = none
+	Log   string         // a line for out/log, "" = none
 }
 
 // relayValue reads the relay property of a zigbee2mqtt message: On/Off strings, or a bool.
@@ -79,7 +80,7 @@ func (s *State) feedRelays(m map[string]any, now time.Time) (changed []Msg) {
 		if st.pending && st.want == on {
 			st.pending, st.autoFail = false, false
 			if !st.silent {
-				a, _ := s.relayShow(r.Name)
+				a, _ := s.relayShow(r.Name, now)
 				changed = append(changed, Msg{Sub: "out/info", Payload: a})
 			}
 		}
@@ -95,6 +96,9 @@ func (s *State) relayCommand(in string, now time.Time) (Reply, bool) {
 	i := int(in[1] - '1')
 	if i >= len(s.dev.Relays) {
 		return Reply{Info: "I:R" + in[1:2] + "=DISABLED", Relay: -1}, true
+	}
+	if i == 0 && s.thermostatOn() { // relay 1 belongs to the thermostat: no manual switching, as donoff2
+		return Reply{Info: "E: R1 by termostat, hotter=0 or cooler=0 first", Relay: -1}, true
 	}
 	r := s.dev.Relays[i]
 	want := in[2] == '1'
@@ -122,7 +126,7 @@ func (s *State) Unconfirmed(i int, now time.Time) string {
 
 // relayShow: sh r<N> as donoff2: I:R1=ON / OFF / DISABLED; UNKNOWN before the device told its state.
 // Caller holds mu.
-func (s *State) relayShow(what string) (string, bool) {
+func (s *State) relayShow(what string, now time.Time) (string, bool) {
 	if len(what) != 2 || what[0] != 'r' || what[1] < '1' || what[1] > '9' {
 		return "", false
 	}
@@ -131,7 +135,7 @@ func (s *State) relayShow(what string) (string, bool) {
 	switch {
 	case i >= len(s.dev.Relays):
 		return tag + "DISABLED", true
-	case !s.relays[i].known:
+	case !s.relays[i].known || s.lost(now):
 		return tag + "UNKNOWN", true
 	case s.relays[i].on:
 		return tag + "ON", true
@@ -143,6 +147,9 @@ func (s *State) relayShow(what string) (string, bool) {
 // (off for) of the first relay only when there are one or two relays, of each (time_comm2...) when more.
 // A relay whose state is not known yet is not published. Caller holds mu.
 func (s *State) relayRound(now time.Time) []Msg {
+	if s.lost(now) { // the last state is old news: say nothing rather than a wrong state
+		return nil
+	}
 	var out []Msg
 	for i, r := range s.dev.Relays {
 		if s.relays[i].known {

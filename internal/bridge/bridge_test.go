@@ -95,11 +95,11 @@ func TestStale(t *testing.T) {
 		t.Errorf("fresh: %q", m.Payload)
 	}
 	late := t0.Add(time.Duration(d.Stale+1) * time.Second)
-	if m, _ := find(s.Round(late), "out/sensors/jsy_voltage"); m.Payload != "-127.00" {
-		t.Errorf("stale: %q", m.Payload)
-	}
-	if a := s.Command("sh age", late).Info; a != "age="+strconv.Itoa(d.Stale+1) {
+	if a := s.Command("sh age", late.Add(-time.Second)).Info; a != "age="+strconv.Itoa(d.Stale) {
 		t.Errorf("age %q", a)
+	}
+	if r := s.Round(late); len(r) != 1 || r[0].Sub != "out/status" || r[0].Payload != "offline" {
+		t.Errorf("stale: the device is lost, only out/status: %v", r)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestCommands(t *testing.T) {
 			t.Errorf("%q -> %q, want %q", in, a, want)
 		}
 	}
-	if a := s.Command("ctempl=20;", t0).Info; a != "E:params error" {
+	if a := s.Command("kp=20;", t0).Info; a != "E:params error" {
 		t.Errorf("set: %q", a)
 	}
 	if a := s.Command("r11", t0.Add(500*time.Millisecond)).Info; a != "DDOS CHECK" {
@@ -178,7 +178,9 @@ func plugDevice(t *testing.T) *Device {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &c.Devices[1]
+	d := &c.Devices[1]
+	d.Stale = 1 << 30 // the clock tests jump hours ahead without a message; TestLost checks the real stale
+	return d
 }
 
 func TestPlugRelay(t *testing.T) {
@@ -319,7 +321,7 @@ func TestScheduleSettings(t *testing.T) {
 		{"aofs=30", "N:aofs=30"}, {"aofs=1201", "E:params error"}, {"aofs=x", "E:not set, INT wait"},
 		{"nosync1=2", "E:params error"}, {"nosync1=y", "E:not set, 01 wait"}, {"tz=5", "N:tz=5"},
 		{"cschm1=0", "N:CCSCM1=0"}, {"cschm1=7:1", "N:V[7]=1"}, {"cschm1=24:1", "E:params error"},
-		{"om2=101", "E:Var error"}, {"om2=000000000000000000000011", "N:ONOFFMATRIX saved"}, {"ctempl=20", "E:params error"},
+		{"om2=101", "E:Var error"}, {"om2=000000000000000000000011", "N:ONOFFMATRIX saved"}, {"kp=20", "E:params error"},
 		{"resethour1", "I: R1 lschm last hour is reseted"}, {"resethour2", "I:R2=DISABLED"},
 	} {
 		if a := cmd(c.in).Info; a != c.want {
@@ -500,5 +502,232 @@ func TestScheduleClockJump(t *testing.T) {
 	synced = true
 	if a := s2.Tick(t0.Add(3 * time.Second)); len(a) != 0 {
 		t.Errorf("clock jump is not a new hour: %v", a)
+	}
+}
+
+// thermoPlug: the plug, relay known (off), clock synced, tz 0, temp_remote from napic/temp_out at t0.
+func thermoPlug(t *testing.T, t0 time.Time, temp string) (*State, func(string) Reply) {
+	s := plugAt(t, false, t0)
+	at := t0
+	cmd := func(in string) Reply { at = at.Add(2 * time.Second); return s.Command(in, at) }
+	if a := cmd("rsensor=napic/temp_out").Info; a != "N:rsensor=napic/temp_out" {
+		t.Fatal(a)
+	}
+	tp := s.RemoteTopics()
+	if len(tp) != 2 || tp[0] != "/donoff/napic/out/sensors/temp_out" || tp[1] != "/donoff/napic/out/status" {
+		t.Fatal(tp)
+	}
+	s.FeedRemote(tp[0], []byte(temp), t0)
+	return s, cmd
+}
+
+func TestThermoSettings(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	s, cmd := thermoPlug(t, t0, "22.88")
+	for _, c := range []struct{ in, want string }{
+		{"tsensor=temp_x", "E:no such sensor"}, {"tsensor=temp_remote", "N:tsensor=temp_remote"},
+		{"rsensor=plugzb1/x", "E:rsensor of itself"}, {"rsensor=a b", "E:params error, rsensor=dev/value"},
+		{"atempl=21", "N:C=21,D=21,N=21 dT=10"}, {"tdelta=5", "N:tdelta=5"}, {"tmatrix=7:25", "N:V[7]=25"},
+		{"tmatrix=x", "E:params error"}, {"termostat=1", "E:params error, only termostat=0"},
+		{"hotter=1", "N:hotter=1"}, {"r11", "E: R1 by termostat, hotter=0 or cooler=0 first"},
+		{"cooler=1", "N:cooler=1"},
+	} {
+		if a := cmd(c.in).Info; a != c.want {
+			t.Errorf("%s -> %q, want %q", c.in, a, c.want)
+		}
+	}
+	for q, want := range map[string]string{
+		"sh hotter": "hotter=0", "sh cooler": "cooler=1", "sh termostat": "termostat=1", "sh tls": "C=21,D=21,N=21 dT=5",
+		"sh tsensor": "tsensor=temp_remote", "sh tsensors": "tsensors=temp_remote", "sh temp_remote": "temp_remote=22.88",
+		"sh rsensor": "rsensor=napic/temp_out, age=0s",
+	} {
+		if a := s.Command(q, t0).Info; a != want {
+			t.Errorf("%s -> %q, want %q", q, a, want)
+		}
+	}
+	if a := cmd("lschm=5").Info; a != "N:lschm=5" || s.thermostatOn() {
+		t.Errorf("lschm ends the thermostat: %q %v", a, s.thermostatOn())
+	}
+	if a := cmd("rsensor=-").Info; a != "N:rsensor=-" || s.RemoteTopics() != nil {
+		t.Error(a)
+	}
+	if a := s.Command("sh tsensor", t0).Info; a != "tsensor=temp_remote (no such sensor)" {
+		t.Error(a)
+	}
+}
+
+func TestThermoHotter(t *testing.T) {
+	// hotter=1 at 12:00: day by cschm1 (10..21) -> dtempl=22, delta 1 C
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	s, cmd := thermoPlug(t, t0, "21.50")
+	cmd("tsensor=temp_remote")
+	cmd("dtempl=22")
+	cmd("ntempl=16")
+	cmd("hotter=1")
+	tp := s.RemoteTopics()[0]
+	a := s.Tick(t0.Add(10 * time.Second))
+	if len(a) != 2 || a[0].Log != "N:temp_remote ok from napic/temp_out" || a[1].Set["state"] != "ON" {
+		t.Fatalf("21.5 < 22: on, %+v", a)
+	}
+	ch := confirm(s, a[1], t0.Add(11*time.Second))
+	if ch[1].Payload != "L:r1:ON, hotter" {
+		t.Error(ch)
+	}
+	s.FeedRemote(tp, []byte("22.50"), t0.Add(20*time.Second))
+	if a = s.Tick(t0.Add(21 * time.Second)); len(a) != 0 {
+		t.Errorf("22.5 inside the delta: %+v", a)
+	}
+	s.FeedRemote(tp, []byte("23.00"), t0.Add(30*time.Second))
+	if a = s.Tick(t0.Add(31 * time.Second)); len(a) != 1 || a[0].Set["state"] != "OFF" {
+		t.Fatalf("23 >= 22+1: off, %+v", a)
+	}
+	confirm(s, a[0], t0.Add(32*time.Second))
+	// night (23:00) level 16: 23 C stays off; the source goes offline: off, logged once
+	t1 := time.Date(2026, 12, 3, 23, 0, 0, 0, time.UTC)
+	s.FeedRemote(tp, []byte("15.00"), t1)
+	if a = s.Tick(t1); len(a) != 1 || a[0].Set["state"] != "ON" {
+		t.Fatalf("night 15 < 16: on, %+v", a)
+	}
+	confirm(s, a[0], t1.Add(time.Second))
+	s.FeedRemote(s.RemoteTopics()[1], []byte("offline"), t1.Add(2*time.Second))
+	a = s.Tick(t1.Add(3 * time.Second))
+	if len(a) != 2 || a[0].Log != "E:temp_remote source offline napic/temp_out" || a[1].Set["state"] != "OFF" {
+		t.Fatalf("offline: %+v", a)
+	}
+	confirm(s, a[1], t1.Add(4*time.Second))
+	if a = s.Tick(t1.Add(5 * time.Second)); len(a) != 0 {
+		t.Errorf("logged once: %+v", a)
+	}
+	if a := s.Command("sh temp_remote", t1).Info; a != "temp_remote=-127.00" {
+		t.Error(a)
+	}
+}
+
+func TestThermoStaleAndMatrix(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
+	s, cmd := thermoPlug(t, t0, "24.00")
+	cmd("tsensor=temp_remote")
+	cmd("tmatrix=7:25")
+	cmd("hotter=2")
+	if a := s.Tick(t0.Add(10 * time.Second)); len(a) != 2 || a[1].Set["state"] != "ON" {
+		t.Fatalf("24 < tmatrix[7]=25: %+v", a)
+	}
+	s2, cmd2 := thermoPlug(t, t0, "-127")
+	cmd2("tsensor=temp_remote")
+	cmd2("cooler=1")
+	s2.Feed([]byte(`{"state":"ON"}`), t0)
+	if a := s2.Tick(t0.Add(10 * time.Second)); len(a) != 2 || a[0].Log != "E:temp_remote source error napic/temp_out" || a[1].Set["state"] != "OFF" {
+		t.Fatalf("source error: %+v", a)
+	}
+	s3, cmd3 := thermoPlug(t, t0, "30")
+	cmd3("tsensor=temp_remote")
+	cmd3("cooler=1")
+	if a := s3.Tick(t0.Add(10 * time.Second)); len(a) != 2 || a[1].Set["state"] != "ON" {
+		t.Fatalf("cooler 30 > 20: %+v", a)
+	}
+	if a := s3.Tick(t0.Add(200 * time.Second)); len(a) == 0 || a[0].Log != "E:temp_remote no data napic/temp_out" {
+		t.Fatalf("stale after rtimeout 120: %+v", a)
+	}
+}
+
+func TestThermoSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.json")
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	s, cmd := thermoPlug(t, t0, "20")
+	s.LoadSchedule(path)
+	cmd("tsensor=temp_remote")
+	cmd("hotter=1")
+	cmd("save")
+	s2 := plugAt(t, false, t0)
+	s2.LoadSchedule(path)
+	if a := s2.Command("sh rsensor", t0).Info; a != "rsensor=napic/temp_out, no data yet" {
+		t.Error(a)
+	}
+	if a := s2.Command("sh termostat", t0).Info; a != "termostat=1" {
+		t.Error(a)
+	}
+}
+
+func TestLost(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	d := plugDevice(t)
+	d.Stale = 120
+	s := newState(d, "test", t0)
+	if s.Status(t0) != "online" {
+		t.Error("before the first message the device is unknown, not lost")
+	}
+	if s2 := newState(d, "test", t0); s2.Status(t0.Add(121*time.Second)) != "offline" {
+		t.Error("never heard since the start for longer than stale: lost")
+	}
+	s.Feed([]byte(`{"state":"ON","power":17}`), t0)
+	m := s.Round(t0.Add(time.Second))
+	if !hasMsg(m, "out/status", "online") || !hasMsg(m, "out/relays/r1", "1") {
+		t.Errorf("fresh: %v", m)
+	}
+	t1 := t0.Add(121 * time.Second)
+	m = s.Round(t1)
+	if len(m) != 1 || !hasMsg(m, "out/status", "offline") {
+		t.Errorf("lost: %v", m)
+	}
+	if m = s.Round(t1.Add(10 * time.Second)); len(m) != 0 {
+		t.Errorf("a lost device says nothing, out/status only on a change: %v", m)
+	}
+	for _, c := range []string{"sh r1", "sh plug_power", "r11", "lschm=1"} {
+		if r := s.Command(c, t1); r.Info != "" || r.Set != nil {
+			t.Errorf("%s to a lost device: %+v", c, r)
+		}
+	}
+	if a := s.Tick(t1.Add(2 * time.Second)); len(a) != 0 {
+		t.Errorf("no clock rule commands to a lost device: %v", a)
+	}
+	s.Feed([]byte(`{"state":"ON"}`), t1.Add(3*time.Second))
+	if m = s.Round(t1.Add(4 * time.Second)); !hasMsg(m, "out/status", "online") || !hasMsg(m, "out/relays/r1", "1") {
+		t.Errorf("back: %v", m)
+	}
+	// zigbee2mqtt availability: offline at once, whatever the time
+	s.FeedAvailability([]byte(`{"state":"offline"}`))
+	if !s.Lost(t1.Add(5*time.Second)) || s.Status(t1.Add(5*time.Second)) != "offline" {
+		t.Error("availability offline")
+	}
+	s.FeedAvailability([]byte("online"))
+	if s.Lost(t1.Add(5 * time.Second)) {
+		t.Error("availability online (old bare form)")
+	}
+}
+
+func hasSub(m []Msg, sub string) bool {
+	for _, x := range m {
+		if x.Sub == sub {
+			return true
+		}
+	}
+	return false
+}
+
+func hasMsg(m []Msg, sub, p string) bool {
+	for _, x := range m {
+		if x.Sub == sub && x.Payload == p {
+			return true
+		}
+	}
+	return false
+}
+
+func TestZ2MDown(t *testing.T) {
+	t0 := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	d := plugDevice(t)
+	s := newState(d, "test", t0)
+	s.Feed([]byte(`{"state":"ON"}`), t0)
+	s.Round(t0)
+	if !BridgeState([]byte(`{"state":"offline"}`)) || BridgeState([]byte("online")) || BridgeState([]byte(`{"state":"online"}`)) {
+		t.Error("BridgeState")
+	}
+	s.SetZ2MDown(true)
+	if m := s.Round(t0.Add(time.Second)); len(m) != 1 || !hasMsg(m, "out/status", "offline") {
+		t.Errorf("zigbee2mqtt down: %v", m)
+	}
+	s.SetZ2MDown(false)
+	if m := s.Round(t0.Add(2 * time.Second)); !hasMsg(m, "out/status", "online") {
+		t.Errorf("zigbee2mqtt back, the device heard within stale: %v", m)
 	}
 }

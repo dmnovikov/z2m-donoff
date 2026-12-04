@@ -29,15 +29,20 @@ type State struct {
 	// sh time answers S=0, and the readings with a timestamp (_json, the group JSON) are not published.
 	Synced func() bool
 
-	mu      sync.Mutex
-	raw     []int64 // donoff raw values, by sensor
-	have    []bool
-	relays  []relayState
-	sched   Schedule  // clock rules of the relays (schedule.go)
-	store   string    // where sched is saved, "" = nowhere
-	last    time.Time // the last zigbee2mqtt message
-	lastCmd time.Time
-	cmded   bool
+	mu     sync.Mutex
+	raw    []int64 // donoff raw values, by sensor
+	have   []bool
+	relays []relayState
+	sched  Schedule    // clock rules of the relays (schedule.go)
+	store  string      // where sched is saved, "" = nowhere
+	remote remoteState // temp_remote (thermo.go)
+
+	availOffline bool      // zigbee2mqtt says the device is offline (avail.go)
+	z2mDown      bool      // zigbee2mqtt itself is offline (bridge/state) or its broker is lost
+	statusSent   string    // the last out/status published
+	last         time.Time // the last zigbee2mqtt message
+	lastCmd      time.Time
+	cmded        bool
 }
 
 // NewState for one device; fw goes to out/meta.
@@ -180,6 +185,11 @@ func (s *State) Meta() string {
 	for _, sn := range s.dev.Sensors {
 		m.Sensors = append(m.Sensors, ms{sn.Name, sn.Unit, sn.Mult, sn.Reg})
 	}
+	s.mu.Lock()
+	if s.sched.Rsensor != "" {
+		m.Sensors = append(m.Sensors, ms{"temp_remote", "C", 100, 168})
+	}
+	s.mu.Unlock()
 	b, _ := json.Marshal(m)
 	return string(b)
 }
@@ -193,6 +203,9 @@ func hms(d time.Duration) string {
 func (s *State) Round(now time.Time) []Msg {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.lost(now) { // a lost device is silent, as a donoff without a link: only out/status = offline
+		return s.statusRound(now)
+	}
 	ts := now.Format("2006-01-02T15:04:05Z") // donoff2 prints the local time with a Z
 	synced := s.Synced()
 	var out []Msg
@@ -221,6 +234,8 @@ func (s *State) Round(now time.Time) []Msg {
 		b.WriteString("}")
 		out = append(out, Msg{Sub: "out/sensors/" + s.dev.Group, Payload: b.String()})
 	}
+	out = append(out, s.statusRound(now)...)
+	out = append(out, s.remoteRound(now, ts, synced)...)
 	out = append(out, s.relayRound(now)...)
 	out = append(out, Msg{Sub: "out/time_up", Payload: hms(now.Sub(s.started))})
 	return out
@@ -233,7 +248,7 @@ func (s *State) Command(in string, now time.Time) Reply {
 	in = strings.TrimSpace(in)
 	save := strings.HasSuffix(in, ";") // donoff2: ";" at the end saves a name=value setting
 	in = strings.TrimSuffix(in, ";")
-	if in == "" {
+	if in == "" || s.Lost(now) { // a lost device does not answer, as a donoff without a link
 		return Reply{Relay: -1}
 	}
 	if q, ok := strings.CutPrefix(in, "sh "); ok {
@@ -285,10 +300,13 @@ func (s *State) show(what string, now time.Time) string {
 			return what + "=" + s.text(i, now)
 		}
 	}
-	if a, ok := s.relayShow(what); ok {
+	if a, ok := s.relayShow(what, now); ok {
 		return a
 	}
 	if a := s.schedShow(what); a != "" {
+		return a
+	}
+	if a := s.thermoShow(what, now); a != "" {
 		return a
 	}
 	switch what {
@@ -309,6 +327,9 @@ func (s *State) show(what string, now time.Time) string {
 		var n []string
 		for _, sn := range s.dev.Sensors {
 			n = append(n, sn.Name)
+		}
+		if s.sched.Rsensor != "" {
+			n = append(n, "temp_remote")
 		}
 		return "sensors=" + strings.Join(n, ",")
 	}

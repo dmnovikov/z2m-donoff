@@ -6,6 +6,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -38,6 +41,32 @@ type target struct {
 	st    *State
 	c     mqtt.Client
 	topic string // zigbee2mqtt/<device>
+
+	mu     sync.Mutex
+	remote []string // the rsensor topics subscribed to
+}
+
+// resub follows rsensor: the topics of the other device on the donoff broker, and out/meta with
+// temp_remote. force: subscribe again (a new connection).
+func (t *target) resub(force bool) {
+	want := t.st.RemoteTopics()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !force && slices.Equal(want, t.remote) {
+		return
+	}
+	if len(t.remote) > 0 && !force {
+		wait(t.c.Unsubscribe(t.remote...), "unsubscribe "+strings.Join(t.remote, " "))
+	}
+	for _, tp := range want {
+		wait(t.c.Subscribe(tp, 0, func(_ mqtt.Client, m mqtt.Message) {
+			t.st.FeedRemote(m.Topic(), m.Payload(), time.Now())
+		}), "subscribe "+tp)
+	}
+	if !force {
+		t.pub(Msg{Sub: "out/meta", Payload: t.st.Meta(), Retained: true})
+	}
+	t.remote = want
 }
 
 func (t *target) pub(m Msg) {
@@ -57,6 +86,9 @@ func (t *target) round() {
 func (t *target) send(src mqtt.Client, r Reply) {
 	if r.Info != "" {
 		t.pub(Msg{Sub: "out/info", Payload: r.Info})
+	}
+	if r.Log != "" {
+		t.pub(Msg{Sub: "out/log", Payload: r.Log})
 	}
 	if r.Set != nil {
 		zpub(src, t.topic+"/set", r.Set)
@@ -86,6 +118,17 @@ func Run(ctx context.Context, c *Config, fw string) error {
 	so.SetOnConnectHandler(func(cl mqtt.Client) {
 		log.Printf("source %s: connected", c.Source.Server)
 		for _, t := range ts {
+			t.st.SetZ2MDown(false) // bridge/state (retained) says otherwise right away if zigbee2mqtt is off
+		}
+		cl.Subscribe(c.Base+"/bridge/state", 0, func(_ mqtt.Client, m mqtt.Message) {
+			down := BridgeState(m.Payload())
+			log.Printf("%s/bridge/state %s", c.Base, m.Payload())
+			for _, t := range ts {
+				t.st.SetZ2MDown(down)
+				go t.round()
+			}
+		})
+		for _, t := range ts {
 			t := t
 			cl.Subscribe(t.topic, 0, func(_ mqtt.Client, m mqtt.Message) {
 				if m.Retained() { // an old value repeated by the broker is not a fresh reading
@@ -103,12 +146,22 @@ func Run(ctx context.Context, c *Config, fw string) error {
 					}()
 				}
 			})
+			cl.Subscribe(t.topic+"/availability", 0, func(_ mqtt.Client, m mqtt.Message) {
+				t.st.FeedAvailability(m.Payload()) // retained too: it is the state now
+				go t.round()
+			})
 			if g := t.st.GetRequest(); g != nil {
 				go zpub(cl, t.topic+"/get", g) // the state now, not at the next change
 			}
 		}
 	})
-	so.SetConnectionLostHandler(func(_ mqtt.Client, err error) { log.Printf("source: lost: %v", err) })
+	so.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
+		log.Printf("source: lost: %v", err)
+		for _, t := range ts {
+			t.st.SetZ2MDown(true)
+			go t.round()
+		}
+	})
 	src := mqtt.NewClient(so)
 
 	for i := range c.Devices {
@@ -130,10 +183,16 @@ func Run(ctx context.Context, c *Config, fw string) error {
 				in := string(m.Payload())
 				r := t.st.Command(in, time.Now())
 				log.Printf("%s in/params %q -> %q %v", t.st.Prefix(), in, r.Info, r.Set)
-				go t.send(src, r)
+				go func() {
+					t.send(src, r)
+					t.resub(false)
+				}()
 			})
 			go func() {
-				t.pub(Msg{Sub: "out/status", Payload: "online", Retained: true})
+				t.resub(true)
+				st := t.st.Status(time.Now())
+				t.pub(Msg{Sub: "out/status", Payload: st, Retained: true})
+				t.st.StatusSent(st)
 				t.pub(Msg{Sub: "out/meta", Payload: t.st.Meta(), Retained: true})
 				t.round()
 			}()
@@ -168,7 +227,7 @@ func Run(ctx context.Context, c *Config, fw string) error {
 			}
 			for _, t := range ts {
 				for _, r := range t.st.Tick(n) {
-					log.Printf("%s clock rule %v", t.st.Prefix(), r.Set)
+					log.Printf("%s clock rule %v %q %q", t.st.Prefix(), r.Set, r.Info, r.Log)
 					go t.send(src, r)
 				}
 			}
@@ -176,6 +235,9 @@ func Run(ctx context.Context, c *Config, fw string) error {
 			for i, t := range ts {
 				t.round()
 				p := time.Duration(t.st.dev.Poll) * time.Second
+				if p > 0 && p < LostPoll && t.st.Lost(n) { // a silent device: ask seldom, do not flood zigbee2mqtt
+					p = LostPoll
+				}
 				if g := t.st.GetRequest(); p > 0 && g != nil && n.Sub(polled[i]) >= p && src.IsConnectionOpen() {
 					polled[i] = n
 					zpub(src, t.topic+"/get", g)
