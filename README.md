@@ -110,6 +110,50 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
 `out/sensors/temp_remote` и попадает в `out/meta`. Пример включения:
 `rsensor=napic/temp_out;` → `tsensor=temp_remote;` → `dtempl=22;` → `hotter=1;`.
 
+## Шаблоны: какой датчик передаёт модуль PTVO
+
+Модуль PTVO на NAPI-C передаёт 9 значений (`val1_l1…val9_l1`) того датчика, который NAPI-C опрашивает.
+Датчик выбирается вручную в двух местах, одним и тем же именем шаблона:
+
+1. На NAPI-C: `napi-meter-template <имя>` (`contrib/napi-c/`: команда в `/usr/local/sbin`, шаблоны в
+   `/etc/napi-meter-template/<имя>.conf` — порт, скорость, адрес и 9 регистров для modlink).
+2. В мосту: команда устройству в панели `template=<имя>;` (`;` — сохранить до перезапуска,
+   `/var/lib/z2m-donoff/<user>_<dev_id>.json`). `sh template` — текущий и список.
+
+```json
+"templates": {
+  "jsy1":   {"type": "jsy-zigbee", "group": "jsy_json", "sensors": [{"name": "jsy_voltage", "fields": ["val1_l1"], "div": 100}]},
+  "jsy333": {"type": "jsy333-zigbee", "group": "jsy3_json", "sensors": [{"name": "jsy3_ua", "fields": ["val1_l1"], "div": 100}]}
+},
+"devices": [{"z2m": "0x00124b00292380e2", "user": "donoff", "dev_id": "jsy3zb1", "template": "jsy333",
+             "sensors": [{"name": "zb_lqi", "fields": ["linkquality"], "key": "lqi"}]}]
+```
+
+Датчики шаблона идут первыми, собственные датчики устройства (`zb_lqi`) — после них. `template` в настройке —
+шаблон при первом запуске; сохранённый командой важнее. При смене шаблона прежние значения сбрасываются,
+`out/meta` публикуется заново (в нём поле `template`).
+
+## Устройство Modbus RTU
+
+Мост может сам опрашивать устройство Modbus RTU на последовательном порту (RS-485) — без zigbee2mqtt:
+вместо `z2m` у устройства пишется `modbus`, регистры становятся полями `"0x0100"` для таблицы датчиков
+(32-битное значение — два поля, старшее слово первым). Пример: трёхфазный счётчик JSY-MK-333 на NAPI-C.
+
+```json
+{"user": "donoff", "dev_id": "jsy3f1", "type": "jsy333", "stale": 60, "poll": 10, "group": "jsy3_json",
+ "modbus": {"port": "/dev/ttyS4", "baud": 9600, "parity": "N", "unit": 1, "blocks": [[256, 34]]},
+ "sensors": [
+   {"name": "jsy3_ua", "fields": ["0x0100"], "div": 100, "unit": "V"},
+   {"name": "jsy3_p", "fields": ["0x0109", "0x010a"], "unit": "W"},
+   {"name": "jsy3_e", "fields": ["0x0120", "0x0121"], "div": 100, "unit": "kWh"}]}
+```
+
+`modbus`: `port`, `baud` (9600), `parity` N/E/O (8 бит данных, 1 стоп), `unit` 1..247, `function` 3 (holding,
+по умолчанию) или 4 (input), `blocks` — диапазоны `[начало, количество]` (до 125 регистров), `timeout_ms` (1000).
+Опрос раз в `poll` секунд (по умолчанию `interval`). Нет ответа — значения не обновляются, через `stale`
+устройство `offline`, как пропавшее устройство Zigbee. Несколько устройств на одном порту опрашиваются по очереди.
+Если все устройства — Modbus, `source` не нужен. Службе нужен доступ к порту: `SupplementaryGroups=dialout`.
+
 ## Настройка
 
 `/etc/z2m-donoff/config.json`, пример — [packaging/config.example.json](packaging/config.example.json).

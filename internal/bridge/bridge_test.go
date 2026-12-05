@@ -130,7 +130,7 @@ func TestCommands(t *testing.T) {
 
 func TestMeta(t *testing.T) {
 	m := newState(jsyDevice(t), "fw1", time.Now()).Meta()
-	if !strings.HasPrefix(m, `{"type":"jsy-zigbee","fw":"fw1","relays":0,"sensors":[{"name":"jsy_voltage","unit":"V","mult":100,"reg":72}`) {
+	if !strings.HasPrefix(m, `{"type":"jsy-zigbee","link":"zigbee","fw":"fw1","relays":0,"sensors":[{"name":"jsy_voltage","unit":"V","mult":100,"reg":72}`) {
 		t.Error(m)
 	}
 }

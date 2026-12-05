@@ -3,12 +3,14 @@
 package bridge
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -46,17 +48,24 @@ type Relay struct {
 
 // Device is one zigbee2mqtt device shown as one donoff device.
 type Device struct {
-	Z2M      string   `json:"z2m"`              // friendly name or IEEE address in zigbee2mqtt
-	User     string   `json:"user"`             // donoff topic prefix /<user>/<dev_id>/
-	DevID    string   `json:"dev_id"`           //
-	Type     string   `json:"type,omitempty"`   // "type" of out/meta
-	Stale    int      `json:"stale,omitempty"`  // seconds without a message before the values turn to -127
-	Group    string   `json:"group,omitempty"`  // out/sensors/<group>: all values in one JSON, like jsy_json
-	Sensors  []Sensor `json:"sensors"`          //
-	Relays   []Relay  `json:"relays,omitempty"` //
-	Poll     int      `json:"poll,omitempty"`   // seconds between /get requests, 0 = never
-	Get      []string `json:"get,omitempty"`    // properties of /get, the relay properties if omitted
-	ClientID string   `json:"client_id,omitempty"`
+	Z2M      string   `json:"z2m,omitempty"`      // friendly name or IEEE address in zigbee2mqtt (or modbus)
+	Modbus   *Modbus  `json:"modbus,omitempty"`   // a Modbus RTU device polled by the bridge itself (modbus.go)
+	User     string   `json:"user"`               // donoff topic prefix /<user>/<dev_id>/
+	DevID    string   `json:"dev_id"`             //
+	Type     string   `json:"type,omitempty"`     // "type" of out/meta
+	Stale    int      `json:"stale,omitempty"`    // seconds without a message before the values turn to -127
+	Group    string   `json:"group,omitempty"`    // out/sensors/<group>: all values in one JSON, like jsy_json
+	Sensors  []Sensor `json:"sensors"`            //
+	Template string   `json:"template,omitempty"` // a layout of "templates" at start; "template=<name>;" changes it
+
+	own       []Sensor // with a template: the device's own sensors, after those of the template
+	baseType  string
+	baseGroup string
+	templates map[string]*Template
+	Relays    []Relay  `json:"relays,omitempty"` //
+	Poll      int      `json:"poll,omitempty"`   // seconds between /get requests, 0 = never
+	Get       []string `json:"get,omitempty"`    // properties of /get, the relay properties if omitted
+	ClientID  string   `json:"client_id,omitempty"`
 }
 
 // Config of the bridge.
@@ -67,6 +76,18 @@ type Config struct {
 	Interval int      `json:"interval,omitempty"`  // seconds between rounds, 10 if omitted
 	StateDir string   `json:"state_dir,omitempty"` // saved settings (schedules), /var/lib/z2m-donoff if omitted
 	Devices  []Device `json:"devices"`
+	// Templates: layouts a device takes with "template": a PTVO module sends val1..val9 of whatever sensor its NAPI-C reads
+	Templates map[string]*Template `json:"templates,omitempty"`
+}
+
+// HasZ2M: some device comes from zigbee2mqtt (needs the source broker).
+func (c *Config) HasZ2M() bool {
+	for _, d := range c.Devices {
+		if d.Modbus == nil {
+			return true
+		}
+	}
+	return false
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
@@ -129,8 +150,11 @@ func (c *Config) check() error {
 	if c.Interval < 1 || c.Interval > 3600 {
 		return errors.New("interval must be 1..3600")
 	}
-	if c.Source.Server == "" || c.Target.Server == "" {
-		return errors.New("source.server and target.server are required")
+	if c.Target.Server == "" {
+		return errors.New("target.server is required")
+	}
+	if c.Source.Server == "" && c.HasZ2M() {
+		return errors.New("source.server is required for zigbee2mqtt devices")
 	}
 	if len(c.Devices) == 0 {
 		return errors.New("no devices")
@@ -138,7 +162,27 @@ func (c *Config) check() error {
 	seen := map[string]bool{}
 	for i := range c.Devices {
 		d := &c.Devices[i]
-		if d.Z2M == "" || strings.ContainsAny(d.Z2M, "#+") {
+		if d.Modbus != nil {
+			if d.Z2M != "" {
+				return fmt.Errorf("device %d: z2m or modbus, not both", i)
+			}
+			if err := d.Modbus.check(); err != nil {
+				return fmt.Errorf("device %d: %w", i, err)
+			}
+			if len(d.Relays) > 0 || len(d.Get) > 0 {
+				return fmt.Errorf("device %d: a modbus device has no relays and no get", i)
+			}
+			for _, s := range d.Sensors {
+				for _, f := range s.Fields {
+					if !d.Modbus.has(f) {
+						return fmt.Errorf("sensor %s: field %q is not a register of the modbus blocks (\"0x0100\")", s.Name, f)
+					}
+				}
+			}
+			if d.Type == "" {
+				d.Type = "modbus"
+			}
+		} else if d.Z2M == "" || strings.ContainsAny(d.Z2M, "#+") {
 			return fmt.Errorf("device %d: bad z2m name %q", i, d.Z2M)
 		}
 		if !nameRe.MatchString(d.User) || !nameRe.MatchString(d.DevID) {
@@ -157,7 +201,7 @@ func (c *Config) check() error {
 		if d.Group != "" && !nameRe.MatchString(d.Group) {
 			return fmt.Errorf("device %d: bad group %q", i, d.Group)
 		}
-		if len(d.Sensors) == 0 && len(d.Relays) == 0 {
+		if len(d.Sensors) == 0 && len(d.Relays) == 0 && d.Template == "" {
 			return fmt.Errorf("device %d: no sensors and no relays", i)
 		}
 		if d.Poll != 0 && (d.Poll < 5 || d.Poll > 86400) {
@@ -181,32 +225,87 @@ func (c *Config) check() error {
 				r.Off = "OFF"
 			}
 		}
-		names := map[string]bool{}
-		for j := range d.Sensors {
-			s := &d.Sensors[j]
-			if !nameRe.MatchString(s.Name) || names[s.Name] {
-				return fmt.Errorf("device %d sensor %d: bad or repeated name %q", i, j, s.Name)
+		if err := checkSensors(d.Sensors); err != nil {
+			return fmt.Errorf("device %d: %w", i, err)
+		}
+		if d.Template != "" {
+			if d.Modbus != nil {
+				return fmt.Errorf("device %d: templates are for zigbee2mqtt devices", i)
 			}
-			names[s.Name] = true
-			if len(s.Fields) < 1 || len(s.Fields) > 2 {
-				return fmt.Errorf("sensor %s: fields must hold one or two keys", s.Name)
+			if c.Templates[d.Template] == nil {
+				return fmt.Errorf("device %d: no template %q", i, d.Template)
 			}
-			if s.Div == 0 {
-				s.Div = 1
+			d.own, d.baseType, d.baseGroup, d.templates = d.Sensors, d.Type, d.Group, c.Templates
+			for name := range c.Templates {
+				if err := d.ApplyTemplate(name); err != nil {
+					return fmt.Errorf("device %d: %w", i, err)
+				}
 			}
-			if s.Div < 0 {
-				return fmt.Errorf("sensor %s: div must be positive", s.Name)
-			}
-			if s.Mult == 0 {
-				s.Mult = int64(s.Div + 0.5)
-			}
-			if s.Mult < 1 {
-				s.Mult = 1
-			}
-			if s.Key == "" {
-				s.Key = s.Name
-			}
+			d.ApplyTemplate(d.Template)
 		}
 	}
 	return nil
+}
+
+// checkSensors: names unique and well formed, the defaults of div, mult and key.
+func checkSensors(list []Sensor) error {
+	names := map[string]bool{}
+	for j := range list {
+		s := &list[j]
+		if !nameRe.MatchString(s.Name) || names[s.Name] {
+			return fmt.Errorf("sensor %d: bad or repeated name %q", j, s.Name)
+		}
+		names[s.Name] = true
+		if len(s.Fields) < 1 || len(s.Fields) > 2 {
+			return fmt.Errorf("sensor %s: fields must hold one or two keys", s.Name)
+		}
+		if s.Div == 0 {
+			s.Div = 1
+		}
+		if s.Div < 0 {
+			return fmt.Errorf("sensor %s: div must be positive", s.Name)
+		}
+		if s.Mult == 0 {
+			s.Mult = int64(s.Div + 0.5)
+		}
+		if s.Mult < 1 {
+			s.Mult = 1
+		}
+		if s.Key == "" {
+			s.Key = s.Name
+		}
+	}
+	return nil
+}
+
+// Template: a layout of the values of a device, chosen by "template=<name>" (a PTVO module sends
+// val1..val9 of whatever sensor its NAPI-C is told to read: the layout follows that choice).
+type Template struct {
+	Type    string   `json:"type,omitempty"`  // out/meta type, the device's if omitted
+	Group   string   `json:"group,omitempty"` // group JSON, the device's if omitted
+	Sensors []Sensor `json:"sensors"`         // they come first, the device's own sensors (zb_lqi) after them
+}
+
+// ApplyTemplate makes the sensors, type and group of the device those of the template.
+func (d *Device) ApplyTemplate(name string) error {
+	t := d.templates[name]
+	if t == nil {
+		return fmt.Errorf("no template %q", name)
+	}
+	ss := append(append([]Sensor{}, t.Sensors...), d.own...)
+	if err := checkSensors(ss); err != nil {
+		return fmt.Errorf("template %s: %w", name, err)
+	}
+	d.Sensors, d.Type, d.Group, d.Template = ss, cmp.Or(t.Type, d.baseType), cmp.Or(t.Group, d.baseGroup), name
+	return nil
+}
+
+// TemplateNames: the templates the device can take, sorted.
+func (d *Device) TemplateNames() []string {
+	var n []string
+	for k := range d.templates {
+		n = append(n, k)
+	}
+	sort.Strings(n)
+	return n
 }

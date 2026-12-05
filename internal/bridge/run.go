@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -113,22 +115,22 @@ func zpub(src mqtt.Client, topic string, v map[string]any) {
 // Run the bridge until ctx is done.
 func Run(ctx context.Context, c *Config, fw string) error {
 	now := time.Now()
-	var ts []*target
+	var ts, zs []*target // all the devices; the zigbee2mqtt ones
 	so := options(c.Source, "z2m-donoff-src-"+host())
 	so.SetOnConnectHandler(func(cl mqtt.Client) {
 		log.Printf("source %s: connected", c.Source.Server)
-		for _, t := range ts {
+		for _, t := range zs {
 			t.st.SetZ2MDown(false) // bridge/state (retained) says otherwise right away if zigbee2mqtt is off
 		}
 		cl.Subscribe(c.Base+"/bridge/state", 0, func(_ mqtt.Client, m mqtt.Message) {
 			down := BridgeState(m.Payload())
 			log.Printf("%s/bridge/state %s", c.Base, m.Payload())
-			for _, t := range ts {
+			for _, t := range zs {
 				t.st.SetZ2MDown(down)
 				go t.round()
 			}
 		})
-		for _, t := range ts {
+		for _, t := range zs {
 			t := t
 			cl.Subscribe(t.topic, 0, func(_ mqtt.Client, m mqtt.Message) {
 				if m.Retained() { // an old value repeated by the broker is not a fresh reading
@@ -162,7 +164,7 @@ func Run(ctx context.Context, c *Config, fw string) error {
 	})
 	so.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 		log.Printf("source: lost: %v", err)
-		for _, t := range ts {
+		for _, t := range zs {
 			t.st.SetZ2MDown(true)
 			go t.round()
 		}
@@ -172,7 +174,7 @@ func Run(ctx context.Context, c *Config, fw string) error {
 	for i := range c.Devices {
 		d := &c.Devices[i]
 		t := &target{st: NewState(d, fw, now), topic: c.Base + "/" + d.Z2M}
-		if len(d.Relays) > 0 {
+		if len(d.Relays) > 0 || d.Template != "" { // schedules, the template
 			if err := t.st.LoadSchedule(filepath.Join(c.StateDir, d.User+"_"+d.DevID+".json")); err != nil {
 				return err
 			}
@@ -190,6 +192,9 @@ func Run(ctx context.Context, c *Config, fw string) error {
 				log.Printf("%s in/params %q -> %q %v", t.st.Prefix(), in, r.Info, r.Set)
 				go func() {
 					t.send(src, r)
+					if r.Meta {
+						t.pub(Msg{Sub: "out/meta", Payload: t.st.Meta(), Retained: true})
+					}
 					t.resub(false)
 				}()
 			})
@@ -206,8 +211,15 @@ func Run(ctx context.Context, c *Config, fw string) error {
 		t.c = mqtt.NewClient(o)
 		t.c.Connect()
 		ts = append(ts, t)
+		if d.Modbus == nil {
+			zs = append(zs, t)
+		} else {
+			go t.pollModbus(ctx, time.Duration(cmp.Or(d.Poll, c.Interval))*time.Second)
+		}
 	}
-	src.Connect()
+	if len(zs) > 0 {
+		src.Connect()
+	}
 
 	tick := time.NewTicker(time.Duration(c.Interval) * time.Second)
 	defer tick.Stop()
@@ -230,7 +242,7 @@ func Run(ctx context.Context, c *Config, fw string) error {
 			if !src.IsConnectionOpen() {
 				continue
 			}
-			for _, t := range ts {
+			for _, t := range zs {
 				for _, r := range t.st.Tick(n) {
 					log.Printf("%s clock rule %v %q %q", t.st.Prefix(), r.Set, r.Info, r.Log)
 					go t.send(src, r)
@@ -248,6 +260,37 @@ func Run(ctx context.Context, c *Config, fw string) error {
 					zpub(src, t.topic+"/get", g)
 				}
 			}
+		}
+	}
+}
+
+// pollModbus polls a Modbus device every p and feeds its registers, as a zigbee2mqtt message would.
+// A failed poll feeds nothing: the device goes lost after Stale seconds, as a silent zigbee device.
+func (t *target) pollModbus(ctx context.Context, p time.Duration) {
+	m := *t.st.dev.Modbus
+	tick := time.NewTicker(p)
+	defer tick.Stop()
+	lastErr := ""
+	for {
+		var err error
+		if b, e := getBus(m); e != nil {
+			err = e
+		} else if payload, e := b.poll(m); e != nil {
+			err = e
+		} else if _, _, e := t.st.Feed(payload, time.Now()); e != nil {
+			err = e
+		}
+		if s := fmt.Sprint(err); err != nil && s != lastErr {
+			log.Printf("%s modbus %s: %v", t.st.Prefix(), m.Port, err)
+			lastErr = s
+		} else if err == nil && lastErr != "" {
+			log.Printf("%s modbus %s: ok again", t.st.Prefix(), m.Port)
+			lastErr = ""
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
 		}
 	}
 }

@@ -1,0 +1,51 @@
+#!/bin/sh
+# napi-meter-template: which sensor NAPI-C passes to its PTVO Zigbee module.
+#   napi-meter-template            the current template and the list
+#   napi-meter-template <name>     take /etc/napi-meter-template/<name>.conf
+# A template sets the port of the sensor in mbusgw-t2r (127.0.0.1:502) and the 9 registers
+# modlink serves to the module (val1..val9 in zigbee2mqtt). The gateway (z2m-donoff) must use
+# the same layout: send "template=<name>;" to the device in the donoff panel.
+set -eu
+DIR=/etc/napi-meter-template
+T2R=/etc/mbusgw-t2r/modbus-t2r_settings.conf
+ML=/etc/modlink.yaml
+
+if [ $# -eq 0 ]; then
+	echo "current: $(cat $DIR/current 2>/dev/null || echo unknown)"
+	for f in $DIR/*.conf; do
+		[ -e "$f" ] || continue
+		n=$(basename "$f" .conf)
+		d=$(. "$f"; echo "$DESC")
+		echo "  $n — $d"
+	done
+	exit 0
+fi
+
+name=$1
+case $name in *[!A-Za-z0-9_.-]*|"") echo "bad name: $name" >&2; exit 2;; esac
+f=$DIR/$name.conf
+[ -f "$f" ] || { echo "no template $f" >&2; exit 2; }
+DESC= PORT= CHARS= UNIT= REGS=
+. "$f"
+case $PORT in /dev/tty*) ;; *) echo "$f: PORT must be /dev/tty...: $PORT" >&2; exit 2;; esac
+[ -c "$PORT" ] || { echo "$f: no port $PORT" >&2; exit 2; }
+echo "$CHARS" | grep -Eq '^[0-9]+, 8, [NEO], 1$' || { echo "$f: CHARS must be like \"9600, 8, N, 1\": $CHARS" >&2; exit 2; }
+echo "$UNIT" | grep -Eq '^[0-9]+$' && [ "$UNIT" -ge 1 ] && [ "$UNIT" -le 247 ] || { echo "$f: UNIT must be 1..247" >&2; exit 2; }
+n=$(echo "$REGS" | tr ',' '\n' | grep -Ec '^ *[0-9]+ *$' || true)
+[ "$n" -eq 9 ] && ! echo "$REGS" | tr ',' '\n' | grep -Evq '^ *[0-9]+ *$' || { echo "$f: REGS must be 9 register numbers" >&2; exit 2; }
+
+ts=$(date +%Y%m%d-%H%M%S)
+cp "$T2R" "$T2R.$ts" && cp "$ML" "$ML.$ts"
+sed -i -e "s|desc = \".*\";|desc = \"$DESC\";|" -e "s|device = \".*\";|device = \"$PORT\";|" \
+	-e "s|chars = \".*\";|chars = \"$CHARS\";|" -e "s|target = \".*\";|target = \"$PORT\";|" "$T2R"
+sed -i -e '/^# template: /d' -e "0,/^  unit_id: .*/s//  unit_id: $UNIT/" \
+	-e "s|^  registers: .*|  registers: [$REGS]|" "$ML"
+sed -i "1i # template: $name ($DESC), napi-meter-template $ts" "$ML"
+echo "$name" > $DIR/current
+systemctl restart mbusgw-t2r
+sleep 1
+systemctl restart modlink
+echo "template $name: $DESC"
+echo "  sensor $PORT $CHARS unit $UNIT, registers [$REGS] -> val1..val9"
+echo "  previous settings: $T2R.$ts, $ML.$ts"
+echo "  now in the donoff panel, on the device: template=$name;"

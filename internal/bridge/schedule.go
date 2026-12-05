@@ -6,6 +6,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,16 +33,17 @@ type Schedule struct {
 	TZ     int32     `json:"tz"`     // hours from UTC for the hour of the schemes
 
 	// the thermostat of relay 1 (thermo.go)
-	Hotter   int32     `json:"hotter"`   // 1 day/night levels, 2 the level of every hour (tmatrix)
-	Cooler   int32     `json:"cooler"`   //
-	Ctempl   int32     `json:"ctempl"`   // levels: < 100 degrees, otherwise 1/100; C without a clock,
-	Dtempl   int32     `json:"dtempl"`   // D day and N night by cschm1
-	Ntempl   int32     `json:"ntempl"`   //
-	Tdelta   int32     `json:"tdelta"`   // < 50 tenths, otherwise 1/100
-	Tmatrix  [24]int32 `json:"tmatrix"`  //
-	Tsensor  string    `json:"tsensor"`  // the value the thermostat follows, "" = temp_out
-	Rsensor  string    `json:"rsensor"`  // temp_remote from <dev>/<value> of another device, "" = none
-	Rtimeout int32     `json:"rtimeout"` // seconds without a message of rsensor: temp_remote is lost
+	Hotter   int32     `json:"hotter"`             // 1 day/night levels, 2 the level of every hour (tmatrix)
+	Cooler   int32     `json:"cooler"`             //
+	Ctempl   int32     `json:"ctempl"`             // levels: < 100 degrees, otherwise 1/100; C without a clock,
+	Dtempl   int32     `json:"dtempl"`             // D day and N night by cschm1
+	Ntempl   int32     `json:"ntempl"`             //
+	Tdelta   int32     `json:"tdelta"`             // < 50 tenths, otherwise 1/100
+	Tmatrix  [24]int32 `json:"tmatrix"`            //
+	Template string    `json:"template,omitempty"` // the layout of the values ("template="), "" = that of the config
+	Tsensor  string    `json:"tsensor"`            // the value the thermostat follows, "" = temp_out
+	Rsensor  string    `json:"rsensor"`            // temp_remote from <dev>/<value> of another device, "" = none
+	Rtimeout int32     `json:"rtimeout"`           // seconds without a message of rsensor: temp_remote is lost
 }
 
 func defaultSchedule() Schedule {
@@ -156,6 +158,12 @@ func (s *State) LoadSchedule(path string) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	s.sched = sc
+	if sc.Template != "" && s.dev.Template != "" && sc.Template != s.dev.Template {
+		if err := s.useTemplate(sc.Template); err != nil {
+			log.Printf("%s saved template: %v, keeping %s", s.Prefix(), err, s.dev.Template)
+			s.sched.Template = ""
+		}
+	}
 	return nil
 }
 

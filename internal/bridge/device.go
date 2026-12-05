@@ -48,6 +48,7 @@ type State struct {
 
 // NewState for one device; fw goes to out/meta.
 func NewState(d *Device, fw string, now time.Time) *State {
+	d = d.copy() // its own: "template=" changes the sensors of this device only
 	s := &State{dev: d, fw: fw, started: now, Synced: ClockSynced, raw: make([]int64, len(d.Sensors)), have: make([]bool, len(d.Sensors)),
 		relays: make([]relayState, len(d.Relays)), sched: defaultSchedule()}
 	for i := range s.relays {
@@ -177,20 +178,25 @@ func (s *State) Meta() string {
 		Mult int64  `json:"mult"`
 		Reg  int    `json:"reg"`
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	m := struct {
-		Type    string `json:"type"`
-		FW      string `json:"fw"`
-		Relays  int    `json:"relays"`
-		Sensors []ms   `json:"sensors"`
-	}{Type: s.dev.Type, FW: s.fw, Relays: len(s.dev.Relays)}
+		Type     string `json:"type"`
+		Link     string `json:"link"` // how the device reaches the bridge: zigbee or modbus
+		Template string `json:"template,omitempty"`
+		FW       string `json:"fw"`
+		Relays   int    `json:"relays"`
+		Sensors  []ms   `json:"sensors"`
+	}{Type: s.dev.Type, Link: "zigbee", Template: s.dev.Template, FW: s.fw, Relays: len(s.dev.Relays)}
+	if s.dev.Modbus != nil {
+		m.Link = "modbus"
+	}
 	for _, sn := range s.dev.Sensors {
 		m.Sensors = append(m.Sensors, ms{sn.Name, sn.Unit, sn.Mult, sn.Reg})
 	}
-	s.mu.Lock()
 	if s.sched.Rsensor != "" {
 		m.Sensors = append(m.Sensors, ms{"temp_remote", "C", 100, 168})
 	}
-	s.mu.Unlock()
 	b, _ := json.Marshal(m)
 	return string(b)
 }
@@ -279,6 +285,9 @@ func (s *State) Command(in string, now time.Time) Reply {
 		s.relays[i].lastHour = noHour
 		return Reply{Info: "I: R" + in[len(in)-1:] + " lschm last hour is reseted", Relay: -1}
 	}
+	if name, val, ok := strings.Cut(in, "="); ok && strings.TrimSpace(name) == "template" {
+		return s.setTemplate(strings.TrimSpace(val), save)
+	}
 	if name, val, ok := strings.Cut(in, "="); ok {
 		r, set, known := s.schedSet(strings.TrimSpace(name), strings.TrimSpace(val), now)
 		if !known {
@@ -316,6 +325,11 @@ func (s *State) show(what string, now time.Time) string {
 		return fmt.Sprintf("I:S=%d,T=%d:%d:%d", b2i(s.Synced()), now.Hour(), now.Minute(), now.Year())
 	case "devtype":
 		return "devtype=" + s.dev.Type
+	case "template", "templates":
+		if s.dev.Template == "" {
+			return "template=none"
+		}
+		return "template=" + s.dev.Template + ", templates=" + strings.Join(s.dev.TemplateNames(), ",")
 	case "ver", "fw":
 		return what + "=" + s.fw
 	case "age": // seconds since the last zigbee2mqtt message
@@ -343,4 +357,40 @@ func b2i(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// copy of a device whose sensors may change (a template), so that the devices do not share them
+func (d *Device) copy() *Device {
+	c := *d
+	c.Sensors = append([]Sensor{}, d.Sensors...)
+	return &c
+}
+
+// setTemplate: "template=<name>[;]" takes another layout of the values; ";" saves it for the next start.
+// The values read with the old layout are dropped. Caller holds mu.
+func (s *State) setTemplate(name string, save bool) Reply {
+	if s.dev.Template == "" {
+		return Reply{Info: "E:params error", Relay: -1}
+	}
+	if err := s.useTemplate(name); err != nil {
+		return Reply{Info: "E:no such template, templates=" + strings.Join(s.dev.TemplateNames(), ","), Relay: -1}
+	}
+	r := Reply{Info: "N:template=" + name, Relay: -1, Meta: true}
+	if save {
+		if err := s.save(); err != nil {
+			log.Printf("%s save: %v", s.Prefix(), err)
+			r.Info += " (E:save " + err.Error() + ")"
+		}
+	}
+	return r
+}
+
+// useTemplate switches the layout. Caller holds mu.
+func (s *State) useTemplate(name string) error {
+	if err := s.dev.ApplyTemplate(name); err != nil {
+		return err
+	}
+	s.sched.Template = name
+	s.raw, s.have = make([]int64, len(s.dev.Sensors)), make([]bool, len(s.dev.Sensors))
+	return nil
 }

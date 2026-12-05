@@ -31,7 +31,11 @@ func main() {
 	}
 	if *check {
 		for _, d := range c.Devices {
-			fmt.Printf("zigbee2mqtt/%s -> /%s/%s/ (%d sensors) on %s\n", d.Z2M, d.User, d.DevID, len(d.Sensors), c.Target.Server)
+			src := "zigbee2mqtt/" + d.Z2M
+			if d.Modbus != nil {
+				src = fmt.Sprintf("modbus %s %d 8%s1 unit %d", d.Modbus.Port, d.Modbus.Baud, d.Modbus.Parity, d.Modbus.Unit)
+			}
+			fmt.Printf("%s -> /%s/%s/ (%d sensors) on %s\n", src, d.User, d.DevID, len(d.Sensors), c.Target.Server)
 		}
 		return
 	}

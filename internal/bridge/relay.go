@@ -36,6 +36,7 @@ type Reply struct {
 	Set   map[string]any // nil = nothing to send
 	Relay int            // index of the relay waiting for the confirmation, -1 = none
 	Log   string         // a line for out/log, "" = none
+	Meta  bool           // out/meta changed (another template): publish it again
 }
 
 // relayValue reads the relay property of a zigbee2mqtt message: On/Off strings, or a bool.
