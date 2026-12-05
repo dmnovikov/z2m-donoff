@@ -140,8 +140,13 @@ func Run(ctx context.Context, c *Config, fw string) error {
 				}
 				if len(changed) > 0 {
 					go func() { // in order: out/relays first, then the out/info answer
+						relay := false
 						for _, ch := range changed {
 							t.pub(ch)
+							relay = relay || strings.HasPrefix(ch.Sub, "out/relays/")
+						}
+						if relay { // with the sensors at once: the panel shows the values the relay switched on
+							t.round()
 						}
 					}()
 				}
