@@ -41,8 +41,12 @@ func TestDevThermo(t *testing.T) {
 		t.Fatalf("hotter=0 must leave the device alone: %+v", rs)
 	}
 	r0 := s.Round(t0)
-	if m, _ := find(r0, "out/sensors/heating"); m.Payload != "1" {
-		t.Errorf("heating = %q", m.Payload)
+	// the mode of the sensor not known yet: the temperature is temp_out (the first), temp_ext has none
+	if m, _ := find(r0, "out/sensors/temp_out"); m.Payload != "23.60" {
+		t.Errorf("temp_out = %q", m.Payload)
+	}
+	if m, _ := find(r0, "out/sensors/temp_ext"); m.Payload != "-127.00" {
+		t.Errorf("temp_ext = %q", m.Payload)
 	}
 	if m, _ := find(r0, "out/relays/r1"); m.Payload != "1" {
 		t.Errorf("r1 (the heater) = %q", m.Payload)
@@ -68,7 +72,17 @@ func TestDevThermo(t *testing.T) {
 	if r := s.Command("tsensor=temp_ext", t1); r.Info != "N:tsensor=temp_ext" || r.Set["sensor"] != "external" || len(r.Set) != 1 {
 		t.Fatalf("tsensor: %+v", r)
 	}
-	s.Feed([]byte(`{"sensor":"external"}`), t1)
+	s.Feed([]byte(`{"sensor":"external","local_temperature":22}`), t1)
+	r1 := s.Round(t1)
+	if m, _ := find(r1, "out/sensors/temp_ext"); m.Payload != "22.00" {
+		t.Errorf("external: temp_ext = %q", m.Payload)
+	}
+	if m, _ := find(r1, "out/sensors/temp_out"); m.Payload != "-127.00" {
+		t.Errorf("external: temp_out = %q", m.Payload)
+	}
+	if _, ok := find(r1, "out/sensors/temp_out_json"); ok {
+		t.Error("a temperature of another mode has a _json")
+	}
 	if a := s.Command("sh tsensors", t1).Info; a != "tsensors=both,temp_ext,temp_out" {
 		t.Errorf("sh tsensors: %q", a)
 	}

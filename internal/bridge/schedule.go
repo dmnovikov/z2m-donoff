@@ -137,8 +137,11 @@ func findParam(name string) *schedParam {
 }
 
 // hour of the schemes: UTC + tz, as the clock of donoff2.
-func (s *State) hour(now time.Time) int {
-	return now.UTC().Add(time.Duration(s.sched.TZ) * time.Hour).Hour()
+func (s *State) hour(now time.Time) int { return s.local(now).Hour() }
+
+// local: the clock of the device, UTC + tz, as donoff2 keeps it (sh time, timestamps).
+func (s *State) local(now time.Time) time.Time {
+	return now.UTC().Add(time.Duration(s.sched.TZ) * time.Hour)
 }
 
 // LoadSchedule reads the saved settings of the device, if any.

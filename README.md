@@ -137,16 +137,18 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
   "setpoint": "current_heating_setpoint", "min": 5, "max": 35, "step": 0.5,
   "deadzone": "deadzone_temperature", "deadzone_min": 0.1, "deadzone_max": 10,
   "preset": "preset", "manual": "manual",
-  "sensor": "sensor", "sensors": {"temp_out": "internal", "temp_ext": "external", "both": "both"}
+  "sensor": "sensor", "sensors": {"temp_out": "internal", "temp_ext": "external", "both": "both"},
+  "temps": {"internal": "temp_out", "both": "temp_out", "external": "temp_ext"}
 }
 ```
 
-У ZWT198 температура выносного датчика отдельно не передаётся: `local_temperature` (`temp_out`) — это
-температура того датчика, по которому он регулирует (`internal` и `both` — воздух, `external` — выносной).
+У ZWT198 температура выносного датчика отдельно не передаётся: `local_temperature` — это температура того
+датчика, по которому он регулирует (`internal` и `both` — воздух, `external` — выносной). `temps` говорит,
+под каким именем её показывать в каждом режиме: датчики `temp_out` и `temp_ext` читают одно поле, но значение
+есть только у датчика текущего режима, у другого `-127`. Так в карточке панели видно, по чему он регулирует.
 
 Пример — `thermzb1` в [packaging/config.example.json](packaging/config.example.json): датчики `temp_out`,
-`temp_set` (уставка, как её сообщило устройство), `heating` (`running_state` через `map`: `heat` → 1,
-`idle` → 0). Tuya не отвечает на `/get` (`poll` не нужен) и присылает режим и уставку только при изменении.
+`temp_ext`, `temp_set` (уставка, как её сообщило устройство). Tuya не отвечает на `/get` (`poll` не нужен) и присылает режим и уставку только при изменении.
 
 ## Шаблоны: какой датчик передаёт модуль PTVO
 

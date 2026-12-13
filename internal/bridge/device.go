@@ -168,7 +168,7 @@ func format(raw, mult int64) string {
 
 // fresh: there is a value and the device spoke within Stale seconds. Caller holds mu.
 func (s *State) fresh(i int, now time.Time) bool {
-	return s.have[i] && now.Sub(s.last) <= time.Duration(s.dev.Stale)*time.Second
+	return s.have[i] && now.Sub(s.last) <= time.Duration(s.dev.Stale)*time.Second && s.devTempOn(s.dev.Sensors[i].Name)
 }
 
 // text of sensor i, -127 in its format when it is missing or stale (the donoff "no sensor"). Caller holds mu.
@@ -227,7 +227,7 @@ func (s *State) Round(now time.Time) []Msg {
 	if s.lost(now) { // a lost device is silent, as a donoff without a link: only out/status = offline
 		return s.statusRound(now)
 	}
-	ts := now.Format("2006-01-02T15:04:05Z") // donoff2 prints the local time with a Z
+	ts := s.local(now).Format("2006-01-02T15:04:05Z") // donoff2 prints the local time (tz) with a Z
 	synced := s.Synced()
 	var out []Msg
 	for i, sn := range s.dev.Sensors {
@@ -336,7 +336,8 @@ func (s *State) show(what string, now time.Time) string {
 	}
 	switch what {
 	case "time":
-		return fmt.Sprintf("I:S=%d,T=%d:%d:%d", b2i(s.Synced()), now.Hour(), now.Minute(), now.Year())
+		l := s.local(now) // as donoff2: its own clock, UTC + tz
+		return fmt.Sprintf("I:S=%d,T=%d:%d:%d", b2i(s.Synced()), l.Hour(), l.Minute(), l.Year())
 	case "devtype":
 		return "devtype=" + s.dev.Type
 	case "template", "templates":

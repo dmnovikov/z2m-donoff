@@ -47,7 +47,7 @@ func TestFormat(t *testing.T) {
 
 func TestRoundJSY(t *testing.T) {
 	d := jsyDevice(t)
-	t0 := time.Date(2026, 12, 1, 15, 0, 0, 0, time.Local)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) // 15:00 on the clock of the device (tz 3)
 	s := newState(d, "test", t0)
 	// 230.12 V, 1.234 A, 345.6 W, energy 32000/3200 = 10 kWh, pf 0.950, 50.01 Hz
 	n, _, err := s.Feed([]byte(`{"l1":1,"linkquality":200,"val1_l1":23012,"val2_l1":1234,"val3_l1":3456,"val4_l1":0,"val5_l1":32000,"val6_l1":950,"val7_l1":5001,"val8_l1":25,"val9_l1":4099}`), t0)
@@ -105,7 +105,7 @@ func TestStale(t *testing.T) {
 
 func TestCommands(t *testing.T) {
 	s := newState(jsyDevice(t), "z2m-donoff 1", time.Now())
-	t0 := time.Date(2026, 12, 1, 9, 5, 0, 0, time.Local)
+	t0 := time.Date(2026, 12, 1, 6, 5, 0, 0, time.UTC) // 9:05 on the clock of the device (tz 3)
 	for in, want := range map[string]string{
 		"sh time": "I:S=1,T=9:5:2026", "sh nosuch": "E: sh param not recognized", "sh ver": "ver=z2m-donoff 1",
 		"  ": "", "sh devtype": "devtype=jsy-zigbee",
@@ -154,7 +154,7 @@ func TestConfigChecks(t *testing.T) {
 
 func TestUnsyncedClock(t *testing.T) {
 	d := jsyDevice(t)
-	t0 := time.Date(2026, 12, 1, 9, 5, 0, 0, time.Local)
+	t0 := time.Date(2026, 12, 1, 6, 5, 0, 0, time.UTC) // 9:05 on the clock of the device (tz 3)
 	s := newState(d, "test", t0)
 	s.Synced = func() bool { return false }
 	s.Feed([]byte(`{"val1_l1":23000}`), t0)

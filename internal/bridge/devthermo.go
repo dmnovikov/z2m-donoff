@@ -34,6 +34,10 @@ type DevThermo struct {
 	// value, {"temp_out": "internal", "temp_ext": "external", "both": "both"}. tsensor=- leaves it alone.
 	Sensor  string            `json:"sensor,omitempty"`
 	Sensors map[string]string `json:"sensors,omitempty"`
+	// Temps: which sensor of the device holds the temperature in each mode of Sensor, {"internal": "temp_out",
+	// "both": "temp_out", "external": "temp_ext"}: the device reports one temperature, of the sensor it
+	// follows; the other names show -127. Mode not known yet: tsensor, else the first of them in sensors.
+	Temps map[string]string `json:"temps,omitempty"`
 }
 
 func (t *DevThermo) check() error {
@@ -51,6 +55,9 @@ func (t *DevThermo) check() error {
 	}
 	if (t.Sensor == "") != (len(t.Sensors) == 0) {
 		return errors.New("thermostat: sensor and sensors go together")
+	}
+	if len(t.Temps) > 0 && t.Sensor == "" {
+		return errors.New("thermostat: temps needs sensor")
 	}
 	for k, v := range t.Sensors {
 		if !nameRe.MatchString(k) || len(k) >= 16 || k == "temp_remote" || v == "" {
@@ -266,4 +273,39 @@ func (s *State) devTsensorShow(what string) string {
 		return "tsensors=" + strings.Join(s.devTsensors(), ",")
 	}
 	return ""
+}
+
+// devTempOn: the sensor holds a value now; false for a temperature of Temps that is not of the sensor mode
+// of the device. Caller holds mu.
+func (s *State) devTempOn(name string) bool {
+	t := s.dev.Thermostat
+	if t == nil || len(t.Temps) == 0 {
+		return true
+	}
+	gated := false
+	for _, n := range t.Temps {
+		if n == name {
+			gated = true
+		}
+	}
+	if !gated {
+		return true
+	}
+	mode := ""
+	if s.dt.sensor.known {
+		mode = fmt.Sprint(s.dt.sensor.val)
+	} else if v, ok := t.Sensors[s.sched.Tsensor]; ok {
+		mode = v
+	}
+	if n, ok := t.Temps[mode]; ok {
+		return n == name
+	}
+	for _, sn := range s.dev.Sensors { // not known: the first of them
+		for _, n := range t.Temps {
+			if sn.Name == n {
+				return sn.Name == name
+			}
+		}
+	}
+	return true
 }

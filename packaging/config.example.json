@@ -52,15 +52,16 @@
         "setpoint": "current_heating_setpoint", "min": 5, "max": 35, "step": 0.5,
         "deadzone": "deadzone_temperature", "deadzone_min": 0.1, "deadzone_max": 10,
         "preset": "preset", "manual": "manual",
-        "sensor": "sensor", "sensors": {"temp_out": "internal", "temp_ext": "external", "both": "both"}
+        "sensor": "sensor", "sensors": {"temp_out": "internal", "temp_ext": "external", "both": "both"},
+        "temps": {"internal": "temp_out", "both": "temp_out", "external": "temp_ext"}
       },
       "relays": [
         {"name": "r1", "property": "running_state", "on": "heat", "off": "idle", "read_only": true}
       ],
       "sensors": [
         {"name": "temp_out", "fields": ["local_temperature"], "mult": 100, "unit": "C", "key": "temp"},
+        {"name": "temp_ext", "fields": ["local_temperature"], "mult": 100, "unit": "C", "key": "temp_ext"},
         {"name": "temp_set", "fields": ["current_heating_setpoint"], "mult": 100, "unit": "C", "key": "setpoint"},
-        {"name": "heating", "fields": ["running_state"], "map": {"heat": 1, "idle": 0}, "key": "heating"},
         {"name": "zb_lqi", "fields": ["linkquality"], "key": "lqi"}
       ]
     }
