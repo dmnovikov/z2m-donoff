@@ -271,7 +271,11 @@ func itoa(v int32) string { return strconv.Itoa(int(v)) }
 // thermoSet: the thermostat settings that are not plain numbers. ok = the name is one of them. Caller holds mu.
 func (s *State) thermoSet(name, val string, now time.Time) (r Reply, set, ok bool) {
 	r.Relay = -1
-	if (name == "tsensor" || name == "rsensor") && s.dev.Thermostat != nil {
+	if name == "tsensor" && s.dev.Thermostat != nil {
+		r, set = s.devTsensor(val, now)
+		return r, set, true
+	}
+	if name == "rsensor" && s.dev.Thermostat != nil {
 		r.Info = "E:the thermostat of the device follows its own sensor"
 		return r, false, true
 	}
@@ -389,6 +393,13 @@ func (s *State) thermoShow(what string, now time.Time) string {
 		return s.levelsText()
 	case "tdevice":
 		return s.devThermoShow(now)
+	}
+	if s.dev.Thermostat != nil {
+		if a := s.devTsensorShow(what); a != "" {
+			return a
+		}
+	}
+	switch what {
 	case "termostat", "thermostat":
 		return "termostat=" + strconv.Itoa(b2i(s.thermostatOn()))
 	case "tsensor":

@@ -248,12 +248,13 @@ func (c *Config) check() error {
 				return fmt.Errorf("device %d: no template %q", i, d.Template)
 			}
 			d.own, d.baseType, d.baseGroup, d.templates = d.Sensors, d.Type, d.Group, c.Templates
+			chosen := d.Template // ApplyTemplate sets d.Template: check them all, then take the chosen one
 			for name := range c.Templates {
 				if err := d.ApplyTemplate(name); err != nil {
 					return fmt.Errorf("device %d: %w", i, err)
 				}
 			}
-			d.ApplyTemplate(d.Template)
+			d.ApplyTemplate(chosen)
 		}
 	}
 	return nil

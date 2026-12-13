@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,10 @@ type DevThermo struct {
 	DeadzoneMax float64 `json:"deadzone_max,omitempty"` //
 	Preset      string  `json:"preset,omitempty"`       // preset: set to Manual while hotter is on, "" = not sent
 	Manual      string  `json:"manual,omitempty"`       // manual
+	// Sensor: the property choosing the sensor the device follows (sensor); Sensors: tsensor name -> its
+	// value, {"temp_out": "internal", "temp_ext": "external", "both": "both"}. tsensor=- leaves it alone.
+	Sensor  string            `json:"sensor,omitempty"`
+	Sensors map[string]string `json:"sensors,omitempty"`
 }
 
 func (t *DevThermo) check() error {
@@ -43,6 +48,14 @@ func (t *DevThermo) check() error {
 	}
 	if (t.Preset == "") != (t.Manual == "") {
 		return errors.New("thermostat: preset and manual go together")
+	}
+	if (t.Sensor == "") != (len(t.Sensors) == 0) {
+		return errors.New("thermostat: sensor and sensors go together")
+	}
+	for k, v := range t.Sensors {
+		if !nameRe.MatchString(k) || len(k) >= 16 || k == "temp_remote" || v == "" {
+			return fmt.Errorf("thermostat: bad tsensor name %q", k)
+		}
 	}
 	return nil
 }
@@ -59,8 +72,8 @@ type devProp struct {
 }
 
 type devThermoState struct {
-	mode, setpoint, deadzone, preset devProp
-	last                             string // the last out/log line of a change sent: one line per change
+	mode, setpoint, deadzone, preset, sensor devProp
+	last                                     string // the last out/log line of a change sent: one line per change
 }
 
 func devSame(a, b any) bool {
@@ -97,7 +110,7 @@ func (s *State) feedDevThermo(m map[string]any) int {
 	for _, x := range []struct {
 		p    *devProp
 		prop string
-	}{{&s.dt.mode, t.Mode}, {&s.dt.setpoint, t.Setpoint}, {&s.dt.deadzone, t.Deadzone}, {&s.dt.preset, t.Preset}} {
+	}{{&s.dt.mode, t.Mode}, {&s.dt.setpoint, t.Setpoint}, {&s.dt.deadzone, t.Deadzone}, {&s.dt.preset, t.Preset}, {&s.dt.sensor, t.Sensor}} {
 		if devRead(x.p, x.prop, m) {
 			n++
 		}
@@ -155,6 +168,9 @@ func (s *State) devThermoTick(now time.Time, synced bool, h int) []Reply {
 	if t.Deadzone != "" {
 		devWant(&s.dt.deadzone, t.Deadzone, s.devDeadzone(), set, now)
 	}
+	if v, ok := t.Sensors[s.sched.Tsensor]; ok {
+		devWant(&s.dt.sensor, t.Sensor, v, set, now)
+	}
 	if len(set) == 0 {
 		return nil
 	}
@@ -197,7 +213,57 @@ func (s *State) devThermoShow(now time.Time) string {
 	if s.dev.Thermostat.Preset != "" {
 		l = append(l, "preset="+v(s.dt.preset))
 	}
+	if s.dev.Thermostat.Sensor != "" {
+		l = append(l, "sensor="+v(s.dt.sensor))
+	}
 	return "tdevice=" + strings.Join(l, ",")
 }
 
 func fnum(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+// devTsensor: tsensor=<name> of a thermostat device: the sensor it follows, sent at once. Caller holds mu.
+func (s *State) devTsensor(val string, now time.Time) (r Reply, set bool) {
+	t := s.dev.Thermostat
+	r.Relay = -1
+	if t.Sensor == "" {
+		r.Info = "E:the thermostat of the device follows its own sensor"
+		return r, false
+	}
+	if val == "-" {
+		s.sched.Tsensor = ""
+		r.Info = "N:tsensor=-"
+		return r, true
+	}
+	v, ok := t.Sensors[val]
+	if !ok {
+		r.Info = "E:no such sensor, tsensors=" + strings.Join(s.devTsensors(), ",")
+		return r, false
+	}
+	s.sched.Tsensor = val
+	s.dt.sensor.sent, s.dt.sensor.sentAt = v, now
+	r.Info, r.Set = "N:tsensor="+val, map[string]any{t.Sensor: v}
+	return r, true
+}
+
+func (s *State) devTsensors() []string {
+	var n []string
+	for k := range s.dev.Thermostat.Sensors {
+		n = append(n, k)
+	}
+	sort.Strings(n)
+	return n
+}
+
+// devTsensorShow: sh tsensor / sh tsensors of a thermostat device, "" = not one of them. Caller holds mu.
+func (s *State) devTsensorShow(what string) string {
+	switch what {
+	case "tsensor":
+		if s.sched.Tsensor == "" {
+			return "tsensor=-"
+		}
+		return "tsensor=" + s.sched.Tsensor
+	case "tsensors":
+		return "tsensors=" + strings.Join(s.devTsensors(), ",")
+	}
+	return ""
+}

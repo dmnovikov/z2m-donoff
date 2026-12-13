@@ -49,13 +49,21 @@ func TestDevThermo(t *testing.T) {
 
 	t1 := t0.Add(5 * time.Second)
 	for in, want := range map[string]string{
-		"cooler=1": "E:the thermostat of the device only heats", "tsensor=temp_out": "E:the thermostat of the device follows its own sensor",
-		"rsensor=napic/temp_out": "E:the thermostat of the device follows its own sensor",
+		"cooler=1": "E:the thermostat of the device only heats", "tsensor=temp_remote": "E:no such sensor, tsensors=both,temp_ext,temp_out",
+		"rsensor=napic/temp_out": "E:the thermostat of the device follows its own sensor", "sh tsensor": "tsensor=-",
 	} {
 		t1 = t1.Add(2 * time.Second)
 		if a := s.Command(in, t1).Info; a != want {
 			t.Errorf("%s: %q", in, a)
 		}
+	}
+	t1 = t1.Add(2 * time.Second)
+	if r := s.Command("tsensor=temp_ext", t1); r.Info != "N:tsensor=temp_ext" || r.Set["sensor"] != "external" || len(r.Set) != 1 {
+		t.Fatalf("tsensor: %+v", r)
+	}
+	s.Feed([]byte(`{"sensor":"external"}`), t1)
+	if a := s.Command("sh tsensors", t1).Info; a != "tsensors=both,temp_ext,temp_out" {
+		t.Errorf("sh tsensors: %q", a)
 	}
 	t1 = t1.Add(2 * time.Second)
 	s.Command("ctempl=2230", t1) // 22.3 -> 22.5 (step 0.5)
@@ -87,12 +95,12 @@ func TestDevThermo(t *testing.T) {
 	if rs := s.Tick(t2); len(rs) != 0 {
 		t.Errorf("all taken, but %+v", rs)
 	}
-	if a := s.Command("sh tdevice", t2).Info; a != "tdevice=mode=heat,set=22.5,dz=0.5,preset=manual" {
+	if a := s.Command("sh tdevice", t2).Info; a != "tdevice=mode=heat,set=22.5,dz=0.5,preset=manual,sensor=external" {
 		t.Errorf("sh tdevice: %q", a)
 	}
 	// set by hand on the panel of the device: the bridge sets it back
-	s.Feed([]byte(`{"current_heating_setpoint":25}`), t2.Add(time.Second))
-	if got := setOf(s.Tick(t2.Add(2 * time.Second))); len(got) != 1 || got["current_heating_setpoint"] != 22.5 {
+	s.Feed([]byte(`{"current_heating_setpoint":25,"sensor":"internal"}`), t2.Add(time.Second))
+	if got := setOf(s.Tick(t2.Add(2 * time.Second))); len(got) != 2 || got["current_heating_setpoint"] != 22.5 || got["sensor"] != "external" {
 		t.Errorf("back to the level: %v", got)
 	}
 	// day and night by cschm1, with the clock

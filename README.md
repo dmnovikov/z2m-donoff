@@ -121,8 +121,9 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
 | `hotter=2` | то же, уровень часа из `tmatrix` |
 | `ctempl`, `dtempl`, `ntempl`, `atempl`, `tmatrix`, `tdelta` | как выше; новый уровень уходит в устройство в ту же секунду. Уставка округляется до `step` и ограничивается `min`..`max` |
 | `termostat=0`, `hotter=0` | `mode`=`off` один раз |
-| `sh tdevice` | что сообщило устройство: `tdevice=mode=heat,set=22.5,dz=0.5,preset=manual` (`?` — ещё не сообщало) |
-| `cooler=1`, `tsensor`, `rsensor` | ошибка: устройство только греет и только по своему датчику |
+| `sh tdevice` | что сообщило устройство: `tdevice=mode=heat,set=22.5,dz=0.5,preset=manual,sensor=external` (`?` — ещё не сообщало) |
+| `tsensor=<имя>` | по какому датчику регулирует устройство: имя из `sensors` → значение свойства `sensor`; у примера `temp_out` (встроенный), `temp_ext` (выносной), `both`; уходит сразу, пока `hotter` включён — держится. `tsensor=-` — не трогать. `sh tsensors` — список |
+| `cooler=1`, `rsensor` | ошибка: устройство только греет и только по своим датчикам |
 
 Пока `hotter` включён, мост держит устройство в этом состоянии: изменённую на самом термостате уставку он
 возвращает, неподтверждённое значение повторяет раз в минуту. При `hotter=0` (по умолчанию) мост устройство не
@@ -134,9 +135,13 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
   "mode": "system_mode", "on": "heat", "off": "off",
   "setpoint": "current_heating_setpoint", "min": 5, "max": 35, "step": 0.5,
   "deadzone": "deadzone_temperature", "deadzone_min": 0.1, "deadzone_max": 10,
-  "preset": "preset", "manual": "manual"
+  "preset": "preset", "manual": "manual",
+  "sensor": "sensor", "sensors": {"temp_out": "internal", "temp_ext": "external", "both": "both"}
 }
 ```
+
+У ZWT198 температура выносного датчика отдельно не передаётся: `local_temperature` (`temp_out`) — это
+температура того датчика, по которому он регулирует (`internal` и `both` — воздух, `external` — выносной).
 
 Пример — `thermzb1` в [packaging/config.example.json](packaging/config.example.json): датчики `temp_out`,
 `temp_set` (уставка, как её сообщило устройство), `heating` (`running_state` через `map`: `heat` → 1,

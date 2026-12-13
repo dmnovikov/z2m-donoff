@@ -51,7 +51,8 @@
         "mode": "system_mode", "on": "heat", "off": "off",
         "setpoint": "current_heating_setpoint", "min": 5, "max": 35, "step": 0.5,
         "deadzone": "deadzone_temperature", "deadzone_min": 0.1, "deadzone_max": 10,
-        "preset": "preset", "manual": "manual"
+        "preset": "preset", "manual": "manual",
+        "sensor": "sensor", "sensors": {"temp_out": "internal", "temp_ext": "external", "both": "both"}
       },
       "sensors": [
         {"name": "temp_out", "fields": ["local_temperature"], "mult": 100, "unit": "C", "key": "temp"},
