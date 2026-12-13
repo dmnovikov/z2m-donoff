@@ -305,7 +305,7 @@ const noHour = 24
 // Caller holds mu.
 func (s *State) drive(i int, on bool, reason string, now time.Time) (Reply, bool) {
 	st := &s.relays[i]
-	if !st.known || st.pending || st.on == on || s.lost(now) {
+	if s.dev.Relays[i].ReadOnly || !st.known || st.pending || st.on == on || s.lost(now) {
 		return Reply{}, false
 	}
 	if st.autoFail && now.Sub(st.autoAt) < ConfirmWait*6 && st.autoWant == on {

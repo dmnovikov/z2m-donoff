@@ -40,8 +40,15 @@ func TestDevThermo(t *testing.T) {
 	if rs := s.Tick(t0); len(rs) != 0 {
 		t.Fatalf("hotter=0 must leave the device alone: %+v", rs)
 	}
-	if m, _ := find(s.Round(t0), "out/sensors/heating"); m.Payload != "1" {
+	r0 := s.Round(t0)
+	if m, _ := find(r0, "out/sensors/heating"); m.Payload != "1" {
 		t.Errorf("heating = %q", m.Payload)
+	}
+	if m, _ := find(r0, "out/relays/r1"); m.Payload != "1" {
+		t.Errorf("r1 (the heater) = %q", m.Payload)
+	}
+	if r := s.Command("r10", t0); r.Set != nil || r.Info != "E:R1 is the heater of the thermostat, hotter=1 or termostat=0" {
+		t.Errorf("r10: %+v", r)
 	}
 	if !strings.Contains(s.Meta(), `"thermostat":"device"`) {
 		t.Error(s.Meta())
@@ -140,6 +147,7 @@ func TestDevThermoConfig(t *testing.T) {
 	ok := `"thermostat":{"mode":"system_mode","on":"heat","off":"off","setpoint":"sp","min":5,"max":35}`
 	for name, body := range map[string]string{
 		"relays":   ok + `,"relays":[{"name":"r1","property":"state"}]`,
+		"relays2":  ok + `,"relays":[{"name":"r1","property":"running_state","read_only":true},{"name":"r2","property":"state"}]`,
 		"nomode":   `"thermostat":{"on":"heat","off":"off","setpoint":"sp","min":5,"max":35}`,
 		"range":    `"thermostat":{"mode":"m","on":"heat","off":"off","setpoint":"sp","min":35,"max":5}`,
 		"deadzone": `"thermostat":{"mode":"m","on":"heat","off":"off","setpoint":"sp","min":5,"max":35,"deadzone":"dz"}`,

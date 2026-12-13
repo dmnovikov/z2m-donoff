@@ -46,6 +46,9 @@ type Relay struct {
 	Property string `json:"property"`      // zigbee2mqtt property, "state" for most plugs and switches
 	On       string `json:"on,omitempty"`  // its "on" value, "ON" if omitted
 	Off      string `json:"off,omitempty"` // "OFF" if omitted
+	// ReadOnly: shown, never switched (r11/r10 refused, no rule drives it): the heater of a thermostat
+	// device, running_state heat/idle, so its card looks as the one of a donoff thermostat
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 // Device is one zigbee2mqtt device shown as one donoff device.
@@ -233,8 +236,10 @@ func (c *Config) check() error {
 			return fmt.Errorf("device %d: %w", i, err)
 		}
 		if d.Thermostat != nil {
-			if len(d.Relays) > 0 {
-				return fmt.Errorf("device %d: a thermostat device has no relays (its mode is the thermostat)", i)
+			for _, r := range d.Relays {
+				if !r.ReadOnly {
+					return fmt.Errorf("device %d: a thermostat device has only read_only relays (its heater)", i)
+				}
 			}
 			if err := d.Thermostat.check(); err != nil {
 				return fmt.Errorf("device %d: %w", i, err)

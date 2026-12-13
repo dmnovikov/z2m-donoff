@@ -54,6 +54,9 @@
         "preset": "preset", "manual": "manual",
         "sensor": "sensor", "sensors": {"temp_out": "internal", "temp_ext": "external", "both": "both"}
       },
+      "relays": [
+        {"name": "r1", "property": "running_state", "on": "heat", "off": "idle", "read_only": true}
+      ],
       "sensors": [
         {"name": "temp_out", "fields": ["local_temperature"], "mult": 100, "unit": "C", "key": "temp"},
         {"name": "temp_set", "fields": ["current_heating_setpoint"], "mult": 100, "unit": "C", "key": "setpoint"},

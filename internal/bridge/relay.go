@@ -98,6 +98,9 @@ func (s *State) relayCommand(in string, now time.Time) (Reply, bool) {
 	if i >= len(s.dev.Relays) {
 		return Reply{Info: "I:R" + in[1:2] + "=DISABLED", Relay: -1}, true
 	}
+	if s.dev.Relays[i].ReadOnly {
+		return Reply{Info: "E:R" + in[1:2] + " is the heater of the thermostat, hotter=1 or termostat=0", Relay: -1}, true
+	}
 	if i == 0 && s.thermostatOn() { // relay 1 belongs to the thermostat: no manual switching, as donoff2
 		return Reply{Info: "E: R1 by termostat, hotter=0 or cooler=0 first", Relay: -1}, true
 	}

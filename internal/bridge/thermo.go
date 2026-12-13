@@ -211,7 +211,7 @@ func (s *State) hotLevel(synced bool, h int) int32 {
 
 // thermoTick: the thermostat rule once. Caller holds mu.
 func (s *State) thermoTick(now time.Time, synced bool, h int) []Reply {
-	if len(s.relays) == 0 || !s.relays[0].known {
+	if s.dev.Thermostat != nil || len(s.relays) == 0 || !s.relays[0].known { // a thermostat device: devthermo.go
 		return nil
 	}
 	hot := s.sched.Hotter == 1 || s.sched.Hotter == 2
