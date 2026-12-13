@@ -230,12 +230,6 @@ systemctl daemon-reload && systemctl enable --now z2m-donoff
 
 Служба работает без root (`DynamicUser`), пароль ей отдаёт systemd через `LoadCredential`.
 
-## Дальше
-
-Термостаты Zigbee со своей уставкой: таблица «команда DONOFF → свойство zigbee2mqtt»
-(`ctempl=21` → `zigbee2mqtt/<устройство>/set {"occupied_heating_setpoint":21}`), подтверждение по
-состоянию из zigbee2mqtt.
-
 ## Лицензия
 
 MIT, см. [LICENSE](LICENSE).
