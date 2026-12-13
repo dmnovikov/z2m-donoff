@@ -36,6 +36,8 @@ type Sensor struct {
 	Key    string   `json:"key,omitempty"`    // the name inside the group JSON, Name if omitted
 	SType  int      `json:"s_type,omitempty"` // s_type of _json, as in donoff2
 	Reg    int      `json:"reg,omitempty"`    // reg of out/meta
+	// Map: a text value of zigbee2mqtt as a number, "running_state": {"heat": 1, "idle": 0}; one field only
+	Map map[string]float64 `json:"map,omitempty"`
 }
 
 // Relay is one on/off property of the device shown as a donoff relay r<N>.
@@ -65,6 +67,7 @@ type Device struct {
 	Relays    []Relay  `json:"relays,omitempty"` //
 	Poll      int      `json:"poll,omitempty"`   // seconds between /get requests, 0 = never
 	Get       []string `json:"get,omitempty"`    // properties of /get, the relay properties if omitted
+	Params    []Param  `json:"params,omitempty"` // settings written through zigbee2mqtt: tset=22.5 (params.go)
 	ClientID  string   `json:"client_id,omitempty"`
 }
 
@@ -169,8 +172,8 @@ func (c *Config) check() error {
 			if err := d.Modbus.check(); err != nil {
 				return fmt.Errorf("device %d: %w", i, err)
 			}
-			if len(d.Relays) > 0 || len(d.Get) > 0 {
-				return fmt.Errorf("device %d: a modbus device has no relays and no get", i)
+			if len(d.Relays) > 0 || len(d.Get) > 0 || len(d.Params) > 0 {
+				return fmt.Errorf("device %d: a modbus device has no relays, get or params", i)
 			}
 			for _, s := range d.Sensors {
 				for _, f := range s.Fields {
@@ -228,6 +231,18 @@ func (c *Config) check() error {
 		if err := checkSensors(d.Sensors); err != nil {
 			return fmt.Errorf("device %d: %w", i, err)
 		}
+		taken := map[string]bool{}
+		for _, s := range d.Sensors {
+			taken[s.Name] = true
+		}
+		for _, t := range c.Templates {
+			for _, s := range t.Sensors {
+				taken[s.Name] = true
+			}
+		}
+		if err := checkParams(d.Params, taken); err != nil {
+			return fmt.Errorf("device %d: %w", i, err)
+		}
 		if d.Template != "" {
 			if d.Modbus != nil {
 				return fmt.Errorf("device %d: templates are for zigbee2mqtt devices", i)
@@ -258,6 +273,9 @@ func checkSensors(list []Sensor) error {
 		names[s.Name] = true
 		if len(s.Fields) < 1 || len(s.Fields) > 2 {
 			return fmt.Errorf("sensor %s: fields must hold one or two keys", s.Name)
+		}
+		if s.Map != nil && len(s.Fields) != 1 {
+			return fmt.Errorf("sensor %s: map needs one field", s.Name)
 		}
 		if s.Div == 0 {
 			s.Div = 1

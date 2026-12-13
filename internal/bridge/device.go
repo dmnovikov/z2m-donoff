@@ -34,9 +34,10 @@ type State struct {
 	raw    []int64 // donoff raw values, by sensor
 	have   []bool
 	relays []relayState
-	sched  Schedule    // clock rules of the relays (schedule.go)
-	store  string      // where sched is saved, "" = nowhere
-	remote remoteState // temp_remote (thermo.go)
+	params []paramState // the settings of Device.Params (params.go)
+	sched  Schedule     // clock rules of the relays (schedule.go)
+	store  string       // where sched is saved, "" = nowhere
+	remote remoteState  // temp_remote (thermo.go)
 
 	availOffline bool      // zigbee2mqtt says the device is offline (avail.go)
 	z2mDown      bool      // zigbee2mqtt itself is offline (bridge/state) or its broker is lost
@@ -50,7 +51,7 @@ type State struct {
 func NewState(d *Device, fw string, now time.Time) *State {
 	d = d.copy() // its own: "template=" changes the sensors of this device only
 	s := &State{dev: d, fw: fw, started: now, Synced: ClockSynced, raw: make([]int64, len(d.Sensors)), have: make([]bool, len(d.Sensors)),
-		relays: make([]relayState, len(d.Relays)), sched: defaultSchedule()}
+		relays: make([]relayState, len(d.Relays)), params: make([]paramState, len(d.Params)), sched: defaultSchedule()}
 	for i := range s.relays {
 		s.relays[i].lastHour = noHour
 	}
@@ -80,6 +81,9 @@ func (s *State) Feed(payload []byte, now time.Time) (int, []Msg, error) {
 		n++
 	}
 	changed := s.feedRelays(m, now)
+	pm, pn := s.feedParams(m)
+	changed = append(changed, pm...)
+	n += pn
 	for _, r := range s.dev.Relays {
 		if _, ok := relayValue(r, m); ok {
 			n++
@@ -122,6 +126,14 @@ func number(m map[string]any, k string) (float64, bool) {
 }
 
 func sensorValue(sn Sensor, m map[string]any) (float64, bool) {
+	if sn.Map != nil {
+		t, ok := m[sn.Fields[0]].(string)
+		if !ok {
+			return 0, false
+		}
+		v, ok := sn.Map[t]
+		return v / sn.Div, ok
+	}
 	hi, ok := number(m, sn.Fields[0])
 	if !ok {
 		return 0, false
@@ -178,6 +190,14 @@ func (s *State) Meta() string {
 		Mult int64  `json:"mult"`
 		Reg  int    `json:"reg"`
 	}
+	type mp struct {
+		Name   string   `json:"name"`
+		Unit   string   `json:"unit,omitempty"`
+		Min    *float64 `json:"min,omitempty"`
+		Max    *float64 `json:"max,omitempty"`
+		Step   float64  `json:"step,omitempty"`
+		Values []string `json:"values,omitempty"`
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := struct {
@@ -187,6 +207,7 @@ func (s *State) Meta() string {
 		FW       string `json:"fw"`
 		Relays   int    `json:"relays"`
 		Sensors  []ms   `json:"sensors"`
+		Params   []mp   `json:"params,omitempty"` // settings: <name>=<value>
 	}{Type: s.dev.Type, Link: "zigbee", Template: s.dev.Template, FW: s.fw, Relays: len(s.dev.Relays)}
 	if s.dev.Modbus != nil {
 		m.Link = "modbus"
@@ -196,6 +217,13 @@ func (s *State) Meta() string {
 	}
 	if s.sched.Rsensor != "" {
 		m.Sensors = append(m.Sensors, ms{"temp_remote", "C", 100, 168})
+	}
+	for _, p := range s.dev.Params {
+		x := mp{Name: p.Name, Unit: p.Unit, Step: p.Step, Values: p.Values}
+		if p.numeric() {
+			x.Min, x.Max = &p.Min, &p.Max
+		}
+		m.Params = append(m.Params, x)
 	}
 	b, _ := json.Marshal(m)
 	return string(b)
@@ -289,6 +317,9 @@ func (s *State) Command(in string, now time.Time) Reply {
 		return s.setTemplate(strings.TrimSpace(val), save)
 	}
 	if name, val, ok := strings.Cut(in, "="); ok {
+		if r, ok := s.paramCommand(strings.TrimSpace(name), val, now); ok {
+			return r // the value lives in the device: ";" has nothing to save
+		}
 		r, set, known := s.schedSet(strings.TrimSpace(name), strings.TrimSpace(val), now)
 		if !known {
 			return Reply{Info: "E:params error", Relay: -1}
@@ -318,6 +349,9 @@ func (s *State) show(what string, now time.Time) string {
 		return a
 	}
 	if a := s.thermoShow(what, now); a != "" {
+		return a
+	}
+	if a := s.paramShow(what, now); a != "" {
 		return a
 	}
 	switch what {

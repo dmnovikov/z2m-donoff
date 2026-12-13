@@ -39,6 +39,29 @@
         {"name": "plug_energy", "fields": ["energy"], "mult": 100, "unit": "kWh", "key": "energy"},
         {"name": "zb_lqi", "fields": ["linkquality"], "key": "lqi"}
       ]
+    },
+    {
+      "z2m": "0xa4c138168aede73a",
+      "user": "donoff",
+      "dev_id": "thermzb1",
+      "type": "thermostat-zigbee",
+      "stale": 120,
+      "group": "therm_json",
+      "relays": [
+        {"name": "r1", "property": "system_mode", "on": "heat", "off": "off"}
+      ],
+      "sensors": [
+        {"name": "temp_out", "fields": ["local_temperature"], "mult": 100, "unit": "C", "key": "temp"},
+        {"name": "temp_set", "fields": ["current_heating_setpoint"], "mult": 100, "unit": "C", "key": "setpoint"},
+        {"name": "heating", "fields": ["running_state"], "map": {"heat": 1, "idle": 0}, "key": "heating"},
+        {"name": "zb_lqi", "fields": ["linkquality"], "key": "lqi"}
+      ],
+      "params": [
+        {"name": "tset", "property": "current_heating_setpoint", "min": 5, "max": 35, "step": 0.5, "unit": "C"},
+        {"name": "preset", "property": "preset", "values": ["manual", "auto", "temporary_manual"]},
+        {"name": "deadzone", "property": "deadzone_temperature", "min": 0.1, "max": 10, "step": 0.1, "unit": "C"},
+        {"name": "tsource", "property": "sensor", "values": ["internal", "external", "both"]}
+      ]
     }
   ]
 }
