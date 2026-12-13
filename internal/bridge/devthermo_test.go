@@ -1,0 +1,151 @@
+package bridge
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func thermDevice(t *testing.T) *Device {
+	t.Helper()
+	c, err := Parse("../../packaging/config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &c.Devices[2]
+	if d.Thermostat == nil {
+		t.Fatal("example device 2 is not the thermostat")
+	}
+	d.Stale = 1 << 30
+	return d
+}
+
+func setOf(rs []Reply) map[string]any {
+	m := map[string]any{}
+	for _, r := range rs {
+		for k, v := range r.Set {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func TestDevThermo(t *testing.T) {
+	d := thermDevice(t)
+	t0 := time.Date(2026, 12, 13, 10, 0, 0, 0, time.Local)
+	s := newState(d, "test", t0)
+	s.Feed([]byte(`{"local_temperature":23.6,"current_heating_setpoint":21,"running_state":"heat","linkquality":240}`), t0)
+	if rs := s.Tick(t0); len(rs) != 0 {
+		t.Fatalf("hotter=0 must leave the device alone: %+v", rs)
+	}
+	if m, _ := find(s.Round(t0), "out/sensors/heating"); m.Payload != "1" {
+		t.Errorf("heating = %q", m.Payload)
+	}
+	if !strings.Contains(s.Meta(), `"thermostat":"device"`) {
+		t.Error(s.Meta())
+	}
+
+	t1 := t0.Add(5 * time.Second)
+	for in, want := range map[string]string{
+		"cooler=1": "E:the thermostat of the device only heats", "tsensor=temp_out": "E:the thermostat of the device follows its own sensor",
+		"rsensor=napic/temp_out": "E:the thermostat of the device follows its own sensor",
+	} {
+		t1 = t1.Add(2 * time.Second)
+		if a := s.Command(in, t1).Info; a != want {
+			t.Errorf("%s: %q", in, a)
+		}
+	}
+	t1 = t1.Add(2 * time.Second)
+	s.Command("ctempl=2230", t1) // 22.3 -> 22.5 (step 0.5)
+	t1 = t1.Add(2 * time.Second)
+	s.Command("tdelta=5", t1) // 0.5 C
+	t1 = t1.Add(2 * time.Second)
+	if a := s.Command("hotter=1", t1).Info; a != "N:hotter=1" {
+		t.Fatalf("hotter=1: %q", a)
+	}
+	s.Synced = func() bool { return false } // no clock: ctempl
+	rs := s.Tick(t1.Add(time.Second))
+	got := setOf(rs)
+	if got["system_mode"] != "heat" || got["preset"] != "manual" || got["current_heating_setpoint"] != 22.5 || got["deadzone_temperature"] != 0.5 {
+		t.Fatalf("hotter=1 sends %v", got)
+	}
+	if rs[0].Log != "L:thermostat heat 22.5C, hotter" {
+		t.Errorf("log %q", rs[0].Log)
+	}
+	if rs := s.Tick(t1.Add(2 * time.Second)); len(rs) != 0 {
+		t.Errorf("sent again at once: %+v", rs)
+	}
+	// the device takes everything but the dead zone: only it goes again, after DevResend
+	s.Feed([]byte(`{"system_mode":"heat","preset":"manual","current_heating_setpoint":22.5}`), t1.Add(3*time.Second))
+	if got := setOf(s.Tick(t1.Add(DevResend + 2*time.Second))); len(got) != 1 || got["deadzone_temperature"] != 0.5 {
+		t.Errorf("resend: %v", got)
+	}
+	s.Feed([]byte(`{"deadzone_temperature":0.5}`), t1.Add(DevResend+3*time.Second))
+	t2 := t1.Add(DevResend + 4*time.Second)
+	if rs := s.Tick(t2); len(rs) != 0 {
+		t.Errorf("all taken, but %+v", rs)
+	}
+	if a := s.Command("sh tdevice", t2).Info; a != "tdevice=mode=heat,set=22.5,dz=0.5,preset=manual" {
+		t.Errorf("sh tdevice: %q", a)
+	}
+	// set by hand on the panel of the device: the bridge sets it back
+	s.Feed([]byte(`{"current_heating_setpoint":25}`), t2.Add(time.Second))
+	if got := setOf(s.Tick(t2.Add(2 * time.Second))); len(got) != 1 || got["current_heating_setpoint"] != 22.5 {
+		t.Errorf("back to the level: %v", got)
+	}
+	// day and night by cschm1, with the clock
+	s.Synced = func() bool { return true }
+	t3 := t2.Add(10 * time.Second)
+	s.Command("dtempl=24", t3)
+	s.Command("ntempl=18", t3.Add(2*time.Second))
+	s.Command("cschm1=000000001111111111111100", t3.Add(4*time.Second)) // 8..21 day
+	h := s.hour(t3.Add(5 * time.Second))
+	want := 18.0
+	if h >= 8 && h <= 21 {
+		want = 24
+	}
+	if got := setOf(s.Tick(t3.Add(5 * time.Second))); got["current_heating_setpoint"] != want {
+		t.Errorf("hour %d: %v, want %v", h, got, want)
+	}
+	// termostat=0: mode off once, nothing more after
+	t4 := t3.Add(20 * time.Second)
+	r := s.Command("termostat=0", t4)
+	if r.Info != "N:termostat=0" || r.Set["system_mode"] != "off" || len(r.Set) != 1 || r.Log != "L:thermostat off, from publisher" {
+		t.Fatalf("termostat=0: %+v", r)
+	}
+	if rs := s.Tick(t4.Add(time.Second)); len(rs) != 0 {
+		t.Errorf("after termostat=0: %+v", rs)
+	}
+	// lschm on relay 1 ends it, as with a relay
+	s.Command("hotter=1", t4.Add(3*time.Second))
+	s.sched.Lschm[0] = 2
+	if rs := s.Tick(t4.Add(4 * time.Second)); len(rs) != 1 || rs[0].Info != "E:ignore hotter, lschm,aofs" || s.sched.Hotter != 0 {
+		t.Errorf("lschm: %+v", rs)
+	}
+}
+
+func TestDevThermoConfig(t *testing.T) {
+	dir := t.TempDir()
+	head := `{"source":{"server":"tcp://a:1"},"target":{"server":"tcp://b:1"},"devices":[{"z2m":"x","user":"donoff","dev_id":"a",`
+	ok := `"thermostat":{"mode":"system_mode","on":"heat","off":"off","setpoint":"sp","min":5,"max":35}`
+	for name, body := range map[string]string{
+		"relays":   ok + `,"relays":[{"name":"r1","property":"state"}]`,
+		"nomode":   `"thermostat":{"on":"heat","off":"off","setpoint":"sp","min":5,"max":35}`,
+		"range":    `"thermostat":{"mode":"m","on":"heat","off":"off","setpoint":"sp","min":35,"max":5}`,
+		"deadzone": `"thermostat":{"mode":"m","on":"heat","off":"off","setpoint":"sp","min":5,"max":35,"deadzone":"dz"}`,
+		"preset":   `"thermostat":{"mode":"m","on":"heat","off":"off","setpoint":"sp","min":5,"max":35,"preset":"p"}`,
+	} {
+		f := filepath.Join(dir, name+".json")
+		os.WriteFile(f, []byte(head+body+`}]}`), 0o600)
+		if _, err := Parse(f); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	f := filepath.Join(dir, "ok.json")
+	os.WriteFile(f, []byte(head+ok+`}]}`), 0o600)
+	if _, err := Parse(f); err != nil {
+		t.Errorf("ok: %v", err)
+	}
+}

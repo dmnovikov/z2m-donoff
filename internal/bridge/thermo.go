@@ -271,6 +271,10 @@ func itoa(v int32) string { return strconv.Itoa(int(v)) }
 // thermoSet: the thermostat settings that are not plain numbers. ok = the name is one of them. Caller holds mu.
 func (s *State) thermoSet(name, val string, now time.Time) (r Reply, set, ok bool) {
 	r.Relay = -1
+	if (name == "tsensor" || name == "rsensor") && s.dev.Thermostat != nil {
+		r.Info = "E:the thermostat of the device follows its own sensor"
+		return r, false, true
+	}
 	switch name {
 	case "tmatrix": // tmatrix=22 (all hours) or tmatrix=<hour>:<level>
 		hs, vs, colon := strings.Cut(val, ":")
@@ -366,6 +370,10 @@ func (s *State) thermoSet(name, val string, now time.Time) (r Reply, set, ok boo
 
 // offFromPublisher: relay 1 off, as relayOff(0, "from publisher") of donoff2. Caller holds mu.
 func (s *State) offFromPublisher(r *Reply, now time.Time) {
+	if s.dev.Thermostat != nil {
+		s.devOff(r, now)
+		return
+	}
 	if len(s.dev.Relays) == 0 {
 		return
 	}
@@ -379,6 +387,8 @@ func (s *State) thermoShow(what string, now time.Time) string {
 	switch what {
 	case "tls", "tlevels":
 		return s.levelsText()
+	case "tdevice":
+		return s.devThermoShow(now)
 	case "termostat", "thermostat":
 		return "termostat=" + strconv.Itoa(b2i(s.thermostatOn()))
 	case "tsensor":

@@ -95,14 +95,6 @@ func (t *target) send(src mqtt.Client, r Reply) {
 	if r.Set != nil {
 		zpub(src, t.topic+"/set", r.Set)
 	}
-	if r.Param != "" && r.Set != nil {
-		p := r.Param
-		time.AfterFunc(ConfirmWait, func() {
-			if e := t.st.ParamUnconfirmed(p, time.Now()); e != "" {
-				t.pub(Msg{Sub: "out/info", Payload: e})
-			}
-		})
-	}
 	if r.Relay >= 0 && r.Set != nil {
 		i := r.Relay
 		time.AfterFunc(ConfirmWait, func() {

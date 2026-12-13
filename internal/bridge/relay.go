@@ -37,7 +37,6 @@ type Reply struct {
 	Relay int            // index of the relay waiting for the confirmation, -1 = none
 	Log   string         // a line for out/log, "" = none
 	Meta  bool           // out/meta changed (another template): publish it again
-	Param string         // the param whose /set waits for the confirmation (params.go), "" = none
 }
 
 // relayValue reads the relay property of a zigbee2mqtt message: On/Off strings, or a bool.

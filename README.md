@@ -110,28 +110,37 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
 `out/sensors/temp_remote` и попадает в `out/meta`. Пример включения:
 `rsensor=napic/temp_out;` → `tsensor=temp_remote;` → `dtempl=22;` → `hotter=1;`.
 
-## Параметры устройства (термостат Zigbee)
+## Термостат в самом устройстве (Tuya ZWT198 и подобные)
 
-Настройки, которые живут в самом устройстве Zigbee, — `params[]` в настройке устройства. Команда
-`<имя>=<значение>` отправляет `{"<property>": значение}` в `zigbee2mqtt/<устройство>/set`; ответ
-`I:<имя>=<значение>` приходит, когда устройство сообщило новое значение, или `E:<имя> no answer from zigbee`
-через 5 с. `;` в конце ничего не меняет: значение хранит устройство.
+Устройство с блоком `thermostat` регулирует нагрев само, по своему датчику. Команды те же, что у термостата
+выше, но мост не включает реле, а передаёт устройству режим и уровень:
 
-| Команда | Что |
+| Команда | Что уходит в устройство |
 |---|---|
-| `tset=22.5` (`22,5` тоже) | число: `min`..`max`, кратно `step` от `min`; иначе `E:not set, 5..35/0.5 wait` / `E:not set, step 0.5` |
-| `preset=auto` | одно из `values` (регистр не важен); иначе `E:not set, manual\|auto\|temporary_manual wait` |
-| `sh tset` | последнее значение от устройства, `UNKNOWN` до первого |
-| `sh params` | список: `params=tset(5..35/0.5C),preset(manual\|auto\|temporary_manual)` |
+| `hotter=1` | `mode`=`on` (heat), `preset`=`manual`, уставка = уровень часа (`dtempl` днём / `ntempl` ночью по `cschm1`, без часов `ctempl`), `deadzone` = `tdelta` |
+| `hotter=2` | то же, уровень часа из `tmatrix` |
+| `ctempl`, `dtempl`, `ntempl`, `atempl`, `tmatrix`, `tdelta` | как выше; новый уровень уходит в устройство в ту же секунду. Уставка округляется до `step` и ограничивается `min`..`max` |
+| `termostat=0`, `hotter=0` | `mode`=`off` один раз |
+| `sh tdevice` | что сообщило устройство: `tdevice=mode=heat,set=22.5,dz=0.5,preset=manual` (`?` — ещё не сообщало) |
+| `cooler=1`, `tsensor`, `rsensor` | ошибка: устройство только греет и только по своему датчику |
 
-Параметры попадают в `out/meta` (`params`: `name`, `unit`, `min`, `max`, `step`, `values`). Имена не должны
-совпадать с датчиками, реле и настройками моста (`tsensor`, `lschm`, `template`...).
+Пока `hotter` включён, мост держит устройство в этом состоянии: изменённую на самом термостате уставку он
+возвращает, неподтверждённое значение повторяет раз в минуту. При `hotter=0` (по умолчанию) мост устройство не
+трогает — оно работает, как настроено на его панели. В `out/meta` — `"thermostat":"device"`. Реле у такого
+устройства в настройке нет.
 
-Пример — Tuya ZWT198 (`thermzb1` в [packaging/config.example.json](packaging/config.example.json)): реле `r1` —
-`system_mode` (`heat`/`off`), датчики `temp_out`, `temp_set`, `heating` (`running_state` через `map`:
-`heat` → 1, `idle` → 0), параметры `tset`, `preset`, `deadzone`, `tsource`. У такого термостата своё
-регулирование: `hotter`/`cooler` моста на нём не включайте. Tuya не отвечает на `/get` (`poll` не нужен) и
-присылает режим и уставку только при изменении.
+```json
+"thermostat": {
+  "mode": "system_mode", "on": "heat", "off": "off",
+  "setpoint": "current_heating_setpoint", "min": 5, "max": 35, "step": 0.5,
+  "deadzone": "deadzone_temperature", "deadzone_min": 0.1, "deadzone_max": 10,
+  "preset": "preset", "manual": "manual"
+}
+```
+
+Пример — `thermzb1` в [packaging/config.example.json](packaging/config.example.json): датчики `temp_out`,
+`temp_set` (уставка, как её сообщило устройство), `heating` (`running_state` через `map`: `heat` → 1,
+`idle` → 0). Tuya не отвечает на `/get` (`poll` не нужен) и присылает режим и уставку только при изменении.
 
 ## Шаблоны: какой датчик передаёт модуль PTVO
 
@@ -190,7 +199,7 @@ zigbee2mqtt. Изменение реле уходит в `out/log` как у п�
   `map` — текстовое значение как число, например `{"heat": 1, "idle": 0}` (одно поле).
 - `relays[]` — реле `r1`, `r2`, ... по порядку: свойство zigbee2mqtt (`property`, обычно `state`) и его значения
   `on`/`off` (по умолчанию `ON`/`OFF`).
-- `params[]` — настройки устройства, см. «Параметры устройства».
+- `thermostat` — устройство само термостат, см. «Термостат в самом устройстве».
 - `state_dir` — где хранить сохранённые настройки (расписания), по умолчанию `/var/lib/z2m-donoff`.
 - `poll` — раз в сколько секунд просить устройство прислать состояние (`/get`); нужно устройствам, которые
   шлют данные только при изменении (розетки). `get` — какие свойства просить, по умолчанию свойства реле.

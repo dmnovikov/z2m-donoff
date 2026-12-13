@@ -245,6 +245,10 @@ func (s *State) schedSet(name, val string, now time.Time) (r Reply, set, ok bool
 		r.Info = "E:params error"
 		return r, false, true
 	}
+	if p.kind == kCooler && v != 0 && s.dev.Thermostat != nil {
+		r.Info = "E:the thermostat of the device only heats"
+		return r, false, true
+	}
 	*p.v(&s.sched) = int32(v)
 	r.Info = "N:" + name + "=" + strconv.FormatInt(v, 10)
 	sc := &s.sched
@@ -332,6 +336,7 @@ func (s *State) Tick(now time.Time) []Reply {
 		out = append(out, Reply{Log: l, Relay: -1})
 	}
 	out = append(out, s.thermoTick(now, synced, h)...)
+	out = append(out, s.devThermoTick(now, synced, h)...)
 	for i := 0; i < len(s.dev.Relays) && i < 2; i++ {
 		st := &s.relays[i]
 		if !st.known {

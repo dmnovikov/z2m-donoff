@@ -67,8 +67,9 @@ type Device struct {
 	Relays    []Relay  `json:"relays,omitempty"` //
 	Poll      int      `json:"poll,omitempty"`   // seconds between /get requests, 0 = never
 	Get       []string `json:"get,omitempty"`    // properties of /get, the relay properties if omitted
-	Params    []Param  `json:"params,omitempty"` // settings written through zigbee2mqtt: tset=22.5 (params.go)
-	ClientID  string   `json:"client_id,omitempty"`
+	// Thermostat: the device regulates by itself (a wall thermostat); hotter, ctempl... go to it (devthermo.go)
+	Thermostat *DevThermo `json:"thermostat,omitempty"`
+	ClientID   string     `json:"client_id,omitempty"`
 }
 
 // Config of the bridge.
@@ -172,8 +173,8 @@ func (c *Config) check() error {
 			if err := d.Modbus.check(); err != nil {
 				return fmt.Errorf("device %d: %w", i, err)
 			}
-			if len(d.Relays) > 0 || len(d.Get) > 0 || len(d.Params) > 0 {
-				return fmt.Errorf("device %d: a modbus device has no relays, get or params", i)
+			if len(d.Relays) > 0 || len(d.Get) > 0 || d.Thermostat != nil {
+				return fmt.Errorf("device %d: a modbus device has no relays, get or thermostat", i)
 			}
 			for _, s := range d.Sensors {
 				for _, f := range s.Fields {
@@ -204,7 +205,7 @@ func (c *Config) check() error {
 		if d.Group != "" && !nameRe.MatchString(d.Group) {
 			return fmt.Errorf("device %d: bad group %q", i, d.Group)
 		}
-		if len(d.Sensors) == 0 && len(d.Relays) == 0 && d.Template == "" {
+		if len(d.Sensors) == 0 && len(d.Relays) == 0 && d.Template == "" && d.Thermostat == nil {
 			return fmt.Errorf("device %d: no sensors and no relays", i)
 		}
 		if d.Poll != 0 && (d.Poll < 5 || d.Poll > 86400) {
@@ -231,17 +232,13 @@ func (c *Config) check() error {
 		if err := checkSensors(d.Sensors); err != nil {
 			return fmt.Errorf("device %d: %w", i, err)
 		}
-		taken := map[string]bool{}
-		for _, s := range d.Sensors {
-			taken[s.Name] = true
-		}
-		for _, t := range c.Templates {
-			for _, s := range t.Sensors {
-				taken[s.Name] = true
+		if d.Thermostat != nil {
+			if len(d.Relays) > 0 {
+				return fmt.Errorf("device %d: a thermostat device has no relays (its mode is the thermostat)", i)
 			}
-		}
-		if err := checkParams(d.Params, taken); err != nil {
-			return fmt.Errorf("device %d: %w", i, err)
+			if err := d.Thermostat.check(); err != nil {
+				return fmt.Errorf("device %d: %w", i, err)
+			}
 		}
 		if d.Template != "" {
 			if d.Modbus != nil {

@@ -1,0 +1,203 @@
+package bridge
+
+// A device that is a thermostat itself (a Tuya wall thermostat): it switches its heater by its own sensor.
+// The donoff thermostat commands stay the same (hotter=1/2, ctempl/dtempl/ntempl/atempl, tmatrix, tdelta,
+// termostat=0), but instead of switching relay 1 the bridge writes to the device its mode (heat), the level
+// of the hour as its setpoint, tdelta as its dead zone and the manual preset (its own schedule off).
+// hotter=0 leaves the device alone (it works as set on its panel); termostat=0 / hotter=0 send mode off.
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// DevThermo: the zigbee2mqtt properties of the thermostat of the device.
+type DevThermo struct {
+	Mode        string  `json:"mode"`                   // system_mode
+	On          string  `json:"on"`                     // heat
+	Off         string  `json:"off"`                    // off
+	Setpoint    string  `json:"setpoint"`               // current_heating_setpoint
+	Min         float64 `json:"min"`                    // the setpoint range of the device, C
+	Max         float64 `json:"max"`                    //
+	Step        float64 `json:"step,omitempty"`         // 0.5: the level is rounded to it
+	Deadzone    string  `json:"deadzone,omitempty"`     // deadzone_temperature: tdelta goes there, "" = not sent
+	DeadzoneMin float64 `json:"deadzone_min,omitempty"` //
+	DeadzoneMax float64 `json:"deadzone_max,omitempty"` //
+	Preset      string  `json:"preset,omitempty"`       // preset: set to Manual while hotter is on, "" = not sent
+	Manual      string  `json:"manual,omitempty"`       // manual
+}
+
+func (t *DevThermo) check() error {
+	if t.Mode == "" || t.On == "" || t.Off == "" || t.Setpoint == "" {
+		return errors.New("thermostat: mode, on, off and setpoint are required")
+	}
+	if !(t.Min < t.Max) || t.Step < 0 {
+		return errors.New("thermostat: needs min < max, step >= 0")
+	}
+	if t.Deadzone != "" && !(t.DeadzoneMin > 0 && t.DeadzoneMin < t.DeadzoneMax) {
+		return errors.New("thermostat: deadzone needs 0 < deadzone_min < deadzone_max")
+	}
+	if (t.Preset == "") != (t.Manual == "") {
+		return errors.New("thermostat: preset and manual go together")
+	}
+	return nil
+}
+
+// DevResend: a value the device did not take is sent again after this.
+const DevResend = time.Minute
+
+// devProp: what the device told of one property, and what the bridge sent it last.
+type devProp struct {
+	known  bool
+	val    any // float64 or string
+	sent   any // nil = nothing sent
+	sentAt time.Time
+}
+
+type devThermoState struct {
+	mode, setpoint, deadzone, preset devProp
+	last                             string // the last out/log line of a change sent: one line per change
+}
+
+func devSame(a, b any) bool {
+	fa, oka := a.(float64)
+	fb, okb := b.(float64)
+	if oka && okb {
+		return math.Abs(fa-fb) < 1e-6
+	}
+	return !oka && !okb && fmt.Sprint(a) == fmt.Sprint(b)
+}
+
+func devRead(p *devProp, prop string, m map[string]any) bool {
+	if prop == "" {
+		return false
+	}
+	switch v := m[prop].(type) {
+	case float64, string:
+		p.known, p.val = true, v
+	case bool:
+		p.known, p.val = true, strconv.FormatBool(v)
+	default:
+		return false
+	}
+	return true
+}
+
+// feedDevThermo takes the thermostat properties of a message; how many were there. Caller holds mu.
+func (s *State) feedDevThermo(m map[string]any) int {
+	t := s.dev.Thermostat
+	if t == nil {
+		return 0
+	}
+	n := 0
+	for _, x := range []struct {
+		p    *devProp
+		prop string
+	}{{&s.dt.mode, t.Mode}, {&s.dt.setpoint, t.Setpoint}, {&s.dt.deadzone, t.Deadzone}, {&s.dt.preset, t.Preset}} {
+		if devRead(x.p, x.prop, m) {
+			n++
+		}
+	}
+	return n
+}
+
+func roundTo(v, step float64) float64 {
+	if step > 0 {
+		v = math.Round(v/step) * step
+	}
+	return math.Round(v*1000) / 1000
+}
+
+func clamp(v, lo, hi float64) float64 { return math.Max(lo, math.Min(hi, v)) }
+
+// devWant: put prop=want into set unless the device has it, or it was sent a moment ago. Caller holds mu.
+func devWant(p *devProp, prop string, want any, set map[string]any, now time.Time) {
+	if prop == "" || p.known && devSame(p.val, want) {
+		return
+	}
+	if p.sent != nil && devSame(p.sent, want) && now.Sub(p.sentAt) < DevResend {
+		return
+	}
+	p.sent, p.sentAt = want, now
+	set[prop] = want
+}
+
+// devLevel: the setpoint for the device now (C), as the level of hotter. Caller holds mu.
+func (s *State) devLevel(synced bool, h int) float64 {
+	t := s.dev.Thermostat
+	return clamp(roundTo(float64(toLevel100(s.hotLevel(synced, h)))/100, t.Step), t.Min, t.Max)
+}
+
+func (s *State) devDeadzone() float64 {
+	t := s.dev.Thermostat
+	return clamp(roundTo(float64(toDelta100(s.sched.Tdelta))/100, 0.1), t.DeadzoneMin, t.DeadzoneMax)
+}
+
+// devThermoTick: while hotter is on, the device must be heating at the level of the hour. Caller holds mu.
+func (s *State) devThermoTick(now time.Time, synced bool, h int) []Reply {
+	t := s.dev.Thermostat
+	if t == nil || (s.sched.Hotter != 1 && s.sched.Hotter != 2) {
+		return nil
+	}
+	if s.sched.Lschm[0] > 0 { // as the relay thermostat: a schedule ends it
+		s.sched.Hotter = 0
+		return []Reply{{Info: "E:ignore hotter, lschm,aofs", Relay: -1}}
+	}
+	level := s.devLevel(synced, h)
+	set := map[string]any{}
+	devWant(&s.dt.mode, t.Mode, t.On, set, now)
+	devWant(&s.dt.preset, t.Preset, t.Manual, set, now)
+	devWant(&s.dt.setpoint, t.Setpoint, level, set, now)
+	if t.Deadzone != "" {
+		devWant(&s.dt.deadzone, t.Deadzone, s.devDeadzone(), set, now)
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	r := Reply{Set: set, Relay: -1}
+	if l := fmt.Sprintf("L:thermostat %s %sC, hotter", t.On, fnum(level)); l != s.dt.last {
+		s.dt.last, r.Log = l, l
+	}
+	return []Reply{r}
+}
+
+// devOff: termostat=0 / hotter=0: the device mode off, once. Caller holds mu.
+func (s *State) devOff(r *Reply, now time.Time) {
+	t := s.dev.Thermostat
+	s.dt.mode.sent, s.dt.mode.sentAt, s.dt.last = t.Off, now, ""
+	r.Set = map[string]any{t.Mode: t.Off}
+	r.Log = "L:thermostat " + t.Off + ", from publisher"
+}
+
+// devThermoShow: sh tdevice -> what the device told: mode, setpoint, deadzone, preset. Caller holds mu.
+func (s *State) devThermoShow(now time.Time) string {
+	if s.dev.Thermostat == nil {
+		return "tdevice=none"
+	}
+	if s.lost(now) {
+		return "tdevice=UNKNOWN"
+	}
+	v := func(p devProp) string {
+		if !p.known {
+			return "?"
+		}
+		if f, ok := p.val.(float64); ok {
+			return fnum(f)
+		}
+		return fmt.Sprint(p.val)
+	}
+	l := []string{"mode=" + v(s.dt.mode), "set=" + v(s.dt.setpoint)}
+	if s.dev.Thermostat.Deadzone != "" {
+		l = append(l, "dz="+v(s.dt.deadzone))
+	}
+	if s.dev.Thermostat.Preset != "" {
+		l = append(l, "preset="+v(s.dt.preset))
+	}
+	return "tdevice=" + strings.Join(l, ",")
+}
+
+func fnum(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
