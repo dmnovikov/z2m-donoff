@@ -18,18 +18,19 @@ import (
 
 // DevThermo: the zigbee2mqtt properties of the thermostat of the device.
 type DevThermo struct {
-	Mode        string  `json:"mode"`                   // system_mode
-	On          string  `json:"on"`                     // heat
-	Off         string  `json:"off"`                    // off
-	Setpoint    string  `json:"setpoint"`               // current_heating_setpoint
-	Min         float64 `json:"min"`                    // the setpoint range of the device, C
-	Max         float64 `json:"max"`                    //
-	Step        float64 `json:"step,omitempty"`         // 0.5: the level is rounded to it
-	Deadzone    string  `json:"deadzone,omitempty"`     // deadzone_temperature: tdelta goes there, "" = not sent
-	DeadzoneMin float64 `json:"deadzone_min,omitempty"` //
-	DeadzoneMax float64 `json:"deadzone_max,omitempty"` //
-	Preset      string  `json:"preset,omitempty"`       // preset: set to Manual while hotter is on, "" = not sent
-	Manual      string  `json:"manual,omitempty"`       // manual
+	Mode         string  `json:"mode"`                    // system_mode
+	On           string  `json:"on"`                      // heat
+	Off          string  `json:"off"`                     // off
+	Setpoint     string  `json:"setpoint"`                // current_heating_setpoint
+	Min          float64 `json:"min"`                     // the setpoint range of the device, C
+	Max          float64 `json:"max"`                     //
+	Step         float64 `json:"step,omitempty"`          // 0.5: the level is rounded to it
+	Deadzone     string  `json:"deadzone,omitempty"`      // deadzone_temperature: tdelta goes there, "" = not sent
+	DeadzoneMin  float64 `json:"deadzone_min,omitempty"`  //
+	DeadzoneMax  float64 `json:"deadzone_max,omitempty"`  //
+	DeadzoneStep float64 `json:"deadzone_step,omitempty"` // tdelta is rounded to it, 0.1 if omitted (X5H: 0.5)
+	Preset       string  `json:"preset,omitempty"`        // preset: set to Manual while hotter is on, "" = not sent
+	Manual       string  `json:"manual,omitempty"`        // manual
 	// Sensor: the property choosing the sensor the device follows (sensor); Sensors: tsensor name -> its
 	// value, {"temp_out": "internal", "temp_ext": "external", "both": "both"}. tsensor=- leaves it alone.
 	Sensor  string            `json:"sensor,omitempty"`
@@ -49,6 +50,12 @@ func (t *DevThermo) check() error {
 	}
 	if t.Deadzone != "" && !(t.DeadzoneMin > 0 && t.DeadzoneMin < t.DeadzoneMax) {
 		return errors.New("thermostat: deadzone needs 0 < deadzone_min < deadzone_max")
+	}
+	if t.DeadzoneStep == 0 {
+		t.DeadzoneStep = 0.1
+	}
+	if t.DeadzoneStep < 0 {
+		return errors.New("thermostat: deadzone_step must be positive")
 	}
 	if (t.Preset == "") != (t.Manual == "") {
 		return errors.New("thermostat: preset and manual go together")
@@ -154,7 +161,7 @@ func (s *State) devLevel(synced bool, h int) float64 {
 
 func (s *State) devDeadzone() float64 {
 	t := s.dev.Thermostat
-	return clamp(roundTo(float64(toDelta100(s.sched.Tdelta))/100, 0.1), t.DeadzoneMin, t.DeadzoneMax)
+	return clamp(roundTo(float64(toDelta100(s.sched.Tdelta))/100, t.DeadzoneStep), t.DeadzoneMin, t.DeadzoneMax)
 }
 
 // devThermoTick: while hotter is on, the device must be heating at the level of the hour. Caller holds mu.

@@ -62,6 +62,7 @@ type Device struct {
 	Group    string   `json:"group,omitempty"`    // out/sensors/<group>: all values in one JSON, like jsy_json
 	Sensors  []Sensor `json:"sensors"`            //
 	Template string   `json:"template,omitempty"` // a layout of "templates" at start; "template=<name>;" changes it
+	Profile  string   `json:"profile,omitempty"`  // a model of "profiles": what the device leaves out comes from it
 
 	own       []Sensor // with a template: the device's own sensors, after those of the template
 	baseType  string
@@ -85,6 +86,39 @@ type Config struct {
 	Devices  []Device `json:"devices"`
 	// Templates: layouts a device takes with "template": a PTVO module sends val1..val9 of whatever sensor its NAPI-C reads
 	Templates map[string]*Template `json:"templates,omitempty"`
+	// Profiles: the description of a model (a Tuya thermostat), shared by the devices of that model
+	Profiles map[string]*Profile `json:"profiles,omitempty"`
+}
+
+// Profile: what devices of one model share. Fixed at start, unlike a template. A device takes from it
+// type, stale, group, poll, get, relays and thermostat when it has none of its own; its sensors come
+// first, the device's own sensors after them.
+type Profile struct {
+	Type       string     `json:"type,omitempty"`
+	Stale      int        `json:"stale,omitempty"`
+	Group      string     `json:"group,omitempty"`
+	Sensors    []Sensor   `json:"sensors,omitempty"`
+	Relays     []Relay    `json:"relays,omitempty"`
+	Poll       int        `json:"poll,omitempty"`
+	Get        []string   `json:"get,omitempty"`
+	Thermostat *DevThermo `json:"thermostat,omitempty"`
+}
+
+// applyProfile fills the device from its profile (copies: check() sets defaults in place).
+func (d *Device) applyProfile(p *Profile) {
+	d.Type, d.Group = cmp.Or(d.Type, p.Type), cmp.Or(d.Group, p.Group)
+	d.Stale, d.Poll = cmp.Or(d.Stale, p.Stale), cmp.Or(d.Poll, p.Poll)
+	d.Sensors = append(append([]Sensor{}, p.Sensors...), d.Sensors...)
+	if len(d.Relays) == 0 {
+		d.Relays = append([]Relay{}, p.Relays...)
+	}
+	if d.Get == nil {
+		d.Get = append([]string(nil), p.Get...)
+	}
+	if d.Thermostat == nil && p.Thermostat != nil {
+		t := *p.Thermostat
+		d.Thermostat = &t
+	}
 }
 
 // HasZ2M: some device comes from zigbee2mqtt (needs the source broker).
@@ -169,6 +203,13 @@ func (c *Config) check() error {
 	seen := map[string]bool{}
 	for i := range c.Devices {
 		d := &c.Devices[i]
+		if d.Profile != "" {
+			p := c.Profiles[d.Profile]
+			if p == nil {
+				return fmt.Errorf("device %d: no profile %q", i, d.Profile)
+			}
+			d.applyProfile(p)
+		}
 		if d.Modbus != nil {
 			if d.Z2M != "" {
 				return fmt.Errorf("device %d: z2m or modbus, not both", i)

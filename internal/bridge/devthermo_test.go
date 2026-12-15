@@ -179,3 +179,41 @@ func TestDevThermoConfig(t *testing.T) {
 		t.Errorf("ok: %v", err)
 	}
 }
+
+func TestProfile(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "c.json")
+	os.WriteFile(f, []byte(`{"source":{"server":"tcp://a:1"},"target":{"server":"tcp://b:1"},
+ "profiles":{"x5h":{"type":"thermostat-zigbee","stale":120,"group":"therm_json",
+   "sensors":[{"name":"temp_out","fields":["local_temperature"],"mult":100}],
+   "relays":[{"name":"r1","property":"running_state","on":"heat","off":"idle","read_only":true}],
+   "thermostat":{"mode":"system_mode","on":"heat","off":"off","setpoint":"sp","min":5,"max":60,
+     "deadzone":"dz","deadzone_min":0.5,"deadzone_max":9.5,"deadzone_step":0.5}}},
+ "devices":[{"z2m":"x1","user":"donoff","dev_id":"a","profile":"x5h","sensors":[{"name":"zb_lqi","fields":["linkquality"]}]},
+  {"z2m":"x2","user":"donoff","dev_id":"b","profile":"x5h","stale":60}]}`), 0o600)
+	c, err := Parse(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := &c.Devices[0], &c.Devices[1]
+	if a.Type != "thermostat-zigbee" || a.Stale != 120 || b.Stale != 60 || a.Group != "therm_json" {
+		t.Errorf("%+v", a)
+	}
+	if len(a.Sensors) != 2 || a.Sensors[1].Name != "zb_lqi" || len(b.Sensors) != 1 || len(b.Relays) != 1 {
+		t.Errorf("sensors %+v / %+v", a.Sensors, b.Sensors)
+	}
+	if a.Thermostat == b.Thermostat || a.Thermostat.Max != 60 {
+		t.Error("thermostat not copied")
+	}
+	now := time.Now()
+	s := NewState(b, "t", now)
+	s.Command("tdelta=1.2", now)
+	if dz := s.devDeadzone(); dz != 1 {
+		t.Errorf("deadzone %v, want 1 (step 0.5)", dz)
+	}
+	os.WriteFile(f, []byte(`{"source":{"server":"tcp://a:1"},"target":{"server":"tcp://b:1"},
+ "devices":[{"z2m":"x1","user":"donoff","dev_id":"a","profile":"nope"}]}`), 0o600)
+	if _, err := Parse(f); err == nil {
+		t.Error("no error for an unknown profile")
+	}
+}
