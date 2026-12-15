@@ -32,7 +32,8 @@ type DevThermo struct {
 	Preset       string  `json:"preset,omitempty"`        // preset: set to Manual while hotter is on, "" = not sent
 	Manual       string  `json:"manual,omitempty"`        // manual
 	// Sensor: the property choosing the sensor the device follows (sensor); Sensors: tsensor name -> its
-	// value, {"temp_out": "internal", "temp_ext": "external", "both": "both"}. tsensor=- leaves it alone.
+	// value, {"temp_out": "internal", "temp_ext": "external", "both": "both"}. tsensor is always the one the device
+	// follows (devFollowSensor); while hotter is on the bridge holds the chosen one.
 	Sensor  string            `json:"sensor,omitempty"`
 	Sensors map[string]string `json:"sensors,omitempty"`
 	// Temps: which sensor of the device holds the temperature in each mode of Sensor, {"internal": "temp_out",
@@ -115,7 +116,7 @@ func devRead(p *devProp, prop string, m map[string]any) bool {
 }
 
 // feedDevThermo takes the thermostat properties of a message; how many were there. Caller holds mu.
-func (s *State) feedDevThermo(m map[string]any) int {
+func (s *State) feedDevThermo(m map[string]any, now time.Time) int {
 	t := s.dev.Thermostat
 	if t == nil {
 		return 0
@@ -129,7 +130,32 @@ func (s *State) feedDevThermo(m map[string]any) int {
 			n++
 		}
 	}
+	s.devFollowSensor(now)
 	return n
+}
+
+// devFollowSensor: tsensor is always the sensor the device follows. Not chosen yet, or hotter off (the
+// bridge does not hold it), it becomes the choice the device reports, unless the bridge has just sent
+// another one the device has not taken yet. Caller holds mu.
+func (s *State) devFollowSensor(now time.Time) {
+	t := s.dev.Thermostat
+	p := &s.dt.sensor
+	if t.Sensor == "" || !p.known {
+		return
+	}
+	holding := s.sched.Hotter == 1 || s.sched.Hotter == 2
+	if s.sched.Tsensor != "" && holding {
+		return
+	}
+	if p.sent != nil && !devSame(p.sent, p.val) && now.Sub(p.sentAt) < DevResend {
+		return
+	}
+	for _, name := range s.devTsensors() {
+		if t.Sensors[name] == fmt.Sprint(p.val) {
+			s.sched.Tsensor = name
+			return
+		}
+	}
 }
 
 func roundTo(v, step float64) float64 {
@@ -243,11 +269,6 @@ func (s *State) devTsensor(val string, now time.Time) (r Reply, set bool) {
 		r.Info = "E:the thermostat of the device follows its own sensor"
 		return r, false
 	}
-	if val == "-" {
-		s.sched.Tsensor = ""
-		r.Info = "N:tsensor=-"
-		return r, true
-	}
 	v, ok := t.Sensors[val]
 	if !ok {
 		r.Info = "E:no such sensor, tsensors=" + strings.Join(s.devTsensors(), ",")
@@ -272,8 +293,8 @@ func (s *State) devTsensors() []string {
 func (s *State) devTsensorShow(what string) string {
 	switch what {
 	case "tsensor":
-		if s.sched.Tsensor == "" {
-			return "tsensor=-"
+		if s.sched.Tsensor == "" { // the device has not told yet
+			return "tsensor=?"
 		}
 		return "tsensor=" + s.sched.Tsensor
 	case "tsensors":

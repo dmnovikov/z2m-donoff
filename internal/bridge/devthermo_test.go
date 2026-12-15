@@ -61,7 +61,7 @@ func TestDevThermo(t *testing.T) {
 	t1 := t0.Add(5 * time.Second)
 	for in, want := range map[string]string{
 		"cooler=1": "E:the thermostat of the device only heats", "tsensor=temp_remote": "E:no such sensor, tsensors=both,temp_ext,temp_out",
-		"rsensor=napic/temp_out": "E:the thermostat of the device follows its own sensor", "sh tsensor": "tsensor=-",
+		"rsensor=napic/temp_out": "E:the thermostat of the device follows its own sensor", "sh tsensor": "tsensor=?", "tsensor=-": "E:no such sensor, tsensors=both,temp_ext,temp_out",
 	} {
 		t1 = t1.Add(2 * time.Second)
 		if a := s.Command(in, t1).Info; a != want {
@@ -83,6 +83,22 @@ func TestDevThermo(t *testing.T) {
 	if _, ok := find(r1, "out/sensors/temp_out_json"); ok {
 		t.Error("a temperature of another mode has a _json")
 	}
+	if a := s.Command("sh tsensor", t1).Info; a != "tsensor=temp_ext" {
+		t.Errorf("sh tsensor: %q", a)
+	}
+	// hotter off: a choice made on the device itself becomes tsensor, but not a stale report right after
+	// the bridge sent another one
+	s.Feed([]byte(`{"sensor":"both"}`), t1.Add(time.Minute+time.Second))
+	if a := s.Command("sh tsensor", t1.Add(time.Minute+3*time.Second)).Info; a != "tsensor=both" {
+		t.Errorf("chosen on the device: %q", a)
+	}
+	t1 = t1.Add(time.Minute + 5*time.Second)
+	s.Command("tsensor=temp_ext", t1)
+	s.Feed([]byte(`{"sensor":"both","local_temperature":22}`), t1)
+	if a := s.Command("sh tsensor", t1.Add(2*time.Second)).Info; a != "tsensor=temp_ext" {
+		t.Errorf("a stale report changed tsensor: %q", a)
+	}
+	s.Feed([]byte(`{"sensor":"external","local_temperature":22}`), t1)
 	if a := s.Command("sh tsensors", t1).Info; a != "tsensors=both,temp_ext,temp_out" {
 		t.Errorf("sh tsensors: %q", a)
 	}
