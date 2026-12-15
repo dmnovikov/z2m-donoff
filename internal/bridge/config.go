@@ -88,12 +88,18 @@ type Config struct {
 	Templates map[string]*Template `json:"templates,omitempty"`
 	// Profiles: the description of a model (a Tuya thermostat), shared by the devices of that model
 	Profiles map[string]*Profile `json:"profiles,omitempty"`
+	// Auto: a zigbee2mqtt device of a model of some profile, not in devices, is added by itself (auto.go)
+	Auto *Auto `json:"auto,omitempty"`
+
+	seen map[string]bool // /user/dev_id taken
 }
 
 // Profile: what devices of one model share. Fixed at start, unlike a template. A device takes from it
 // type, stale, group, poll, get, relays and thermostat when it has none of its own; its sensors come
 // first, the device's own sensors after them.
 type Profile struct {
+	Models     []string   `json:"models,omitempty"` // zigbee2mqtt models ("X5H-GB-B") that "auto" adds with it
+	Prefix     string     `json:"prefix,omitempty"` // dev_id of those: prefix + number, thermzb2
 	Type       string     `json:"type,omitempty"`
 	Stale      int        `json:"stale,omitempty"`
 	Group      string     `json:"group,omitempty"`
@@ -123,6 +129,9 @@ func (d *Device) applyProfile(p *Profile) {
 
 // HasZ2M: some device comes from zigbee2mqtt (needs the source broker).
 func (c *Config) HasZ2M() bool {
+	if c.Auto != nil {
+		return true
+	}
 	for _, d := range c.Devices {
 		if d.Modbus == nil {
 			return true
@@ -197,111 +206,120 @@ func (c *Config) check() error {
 	if c.Source.Server == "" && c.HasZ2M() {
 		return errors.New("source.server is required for zigbee2mqtt devices")
 	}
-	if len(c.Devices) == 0 {
+	if len(c.Devices) == 0 && c.Auto == nil {
 		return errors.New("no devices")
 	}
-	seen := map[string]bool{}
+	c.seen = map[string]bool{}
 	for i := range c.Devices {
-		d := &c.Devices[i]
-		if d.Profile != "" {
-			p := c.Profiles[d.Profile]
-			if p == nil {
-				return fmt.Errorf("device %d: no profile %q", i, d.Profile)
-			}
-			d.applyProfile(p)
+		if err := c.checkDevice(i, &c.Devices[i]); err != nil {
+			return err
 		}
-		if d.Modbus != nil {
-			if d.Z2M != "" {
-				return fmt.Errorf("device %d: z2m or modbus, not both", i)
-			}
-			if err := d.Modbus.check(); err != nil {
-				return fmt.Errorf("device %d: %w", i, err)
-			}
-			if len(d.Relays) > 0 || len(d.Get) > 0 || d.Thermostat != nil {
-				return fmt.Errorf("device %d: a modbus device has no relays, get or thermostat", i)
-			}
-			for _, s := range d.Sensors {
-				for _, f := range s.Fields {
-					if !d.Modbus.has(f) {
-						return fmt.Errorf("sensor %s: field %q is not a register of the modbus blocks (\"0x0100\")", s.Name, f)
-					}
-				}
-			}
-			if d.Type == "" {
-				d.Type = "modbus"
-			}
-		} else if d.Z2M == "" || strings.ContainsAny(d.Z2M, "#+") {
-			return fmt.Errorf("device %d: bad z2m name %q", i, d.Z2M)
+	}
+	return c.checkAuto()
+}
+
+// checkDevice: the checks and defaults of one device; i numbers it in the errors. Also for a device
+// added by "auto" while running.
+func (c *Config) checkDevice(i int, d *Device) error {
+	seen := c.seen
+	if d.Profile != "" {
+		p := c.Profiles[d.Profile]
+		if p == nil {
+			return fmt.Errorf("device %d: no profile %q", i, d.Profile)
 		}
-		if !nameRe.MatchString(d.User) || !nameRe.MatchString(d.DevID) {
-			return fmt.Errorf("device %d: user and dev_id must match %s", i, nameRe)
+		d.applyProfile(p)
+	}
+	if d.Modbus != nil {
+		if d.Z2M != "" {
+			return fmt.Errorf("device %d: z2m or modbus, not both", i)
 		}
-		if seen[d.User+"/"+d.DevID] {
-			return fmt.Errorf("device %d: /%s/%s used twice", i, d.User, d.DevID)
-		}
-		seen[d.User+"/"+d.DevID] = true
-		if d.Stale == 0 {
-			d.Stale = 60
-		}
-		if d.Type == "" {
-			d.Type = "z2m"
-		}
-		if d.Group != "" && !nameRe.MatchString(d.Group) {
-			return fmt.Errorf("device %d: bad group %q", i, d.Group)
-		}
-		if len(d.Sensors) == 0 && len(d.Relays) == 0 && d.Template == "" && d.Thermostat == nil {
-			return fmt.Errorf("device %d: no sensors and no relays", i)
-		}
-		if d.Poll != 0 && (d.Poll < 5 || d.Poll > 86400) {
-			return fmt.Errorf("device %d: poll must be 5..86400 seconds", i)
-		}
-		if len(d.Relays) > 9 {
-			return fmt.Errorf("device %d: at most 9 relays", i)
-		}
-		for j := range d.Relays {
-			r := &d.Relays[j]
-			if r.Name != fmt.Sprintf("r%d", j+1) {
-				return fmt.Errorf("device %d: relay %d must be named r%d", i, j, j+1)
-			}
-			if r.Property == "" {
-				return fmt.Errorf("relay %s: no property", r.Name)
-			}
-			if r.On == "" {
-				r.On = "ON"
-			}
-			if r.Off == "" {
-				r.Off = "OFF"
-			}
-		}
-		if err := checkSensors(d.Sensors); err != nil {
+		if err := d.Modbus.check(); err != nil {
 			return fmt.Errorf("device %d: %w", i, err)
 		}
-		if d.Thermostat != nil {
-			for _, r := range d.Relays {
-				if !r.ReadOnly {
-					return fmt.Errorf("device %d: a thermostat device has only read_only relays (its heater)", i)
+		if len(d.Relays) > 0 || len(d.Get) > 0 || d.Thermostat != nil {
+			return fmt.Errorf("device %d: a modbus device has no relays, get or thermostat", i)
+		}
+		for _, s := range d.Sensors {
+			for _, f := range s.Fields {
+				if !d.Modbus.has(f) {
+					return fmt.Errorf("sensor %s: field %q is not a register of the modbus blocks (\"0x0100\")", s.Name, f)
 				}
 			}
-			if err := d.Thermostat.check(); err != nil {
+		}
+		if d.Type == "" {
+			d.Type = "modbus"
+		}
+	} else if d.Z2M == "" || strings.ContainsAny(d.Z2M, "#+") {
+		return fmt.Errorf("device %d: bad z2m name %q", i, d.Z2M)
+	}
+	if !nameRe.MatchString(d.User) || !nameRe.MatchString(d.DevID) {
+		return fmt.Errorf("device %d: user and dev_id must match %s", i, nameRe)
+	}
+	if seen[d.User+"/"+d.DevID] {
+		return fmt.Errorf("device %d: /%s/%s used twice", i, d.User, d.DevID)
+	}
+	seen[d.User+"/"+d.DevID] = true
+	if d.Stale == 0 {
+		d.Stale = 60
+	}
+	if d.Type == "" {
+		d.Type = "z2m"
+	}
+	if d.Group != "" && !nameRe.MatchString(d.Group) {
+		return fmt.Errorf("device %d: bad group %q", i, d.Group)
+	}
+	if len(d.Sensors) == 0 && len(d.Relays) == 0 && d.Template == "" && d.Thermostat == nil {
+		return fmt.Errorf("device %d: no sensors and no relays", i)
+	}
+	if d.Poll != 0 && (d.Poll < 5 || d.Poll > 86400) {
+		return fmt.Errorf("device %d: poll must be 5..86400 seconds", i)
+	}
+	if len(d.Relays) > 9 {
+		return fmt.Errorf("device %d: at most 9 relays", i)
+	}
+	for j := range d.Relays {
+		r := &d.Relays[j]
+		if r.Name != fmt.Sprintf("r%d", j+1) {
+			return fmt.Errorf("device %d: relay %d must be named r%d", i, j, j+1)
+		}
+		if r.Property == "" {
+			return fmt.Errorf("relay %s: no property", r.Name)
+		}
+		if r.On == "" {
+			r.On = "ON"
+		}
+		if r.Off == "" {
+			r.Off = "OFF"
+		}
+	}
+	if err := checkSensors(d.Sensors); err != nil {
+		return fmt.Errorf("device %d: %w", i, err)
+	}
+	if d.Thermostat != nil {
+		for _, r := range d.Relays {
+			if !r.ReadOnly {
+				return fmt.Errorf("device %d: a thermostat device has only read_only relays (its heater)", i)
+			}
+		}
+		if err := d.Thermostat.check(); err != nil {
+			return fmt.Errorf("device %d: %w", i, err)
+		}
+	}
+	if d.Template != "" {
+		if d.Modbus != nil {
+			return fmt.Errorf("device %d: templates are for zigbee2mqtt devices", i)
+		}
+		if c.Templates[d.Template] == nil {
+			return fmt.Errorf("device %d: no template %q", i, d.Template)
+		}
+		d.own, d.baseType, d.baseGroup, d.templates = d.Sensors, d.Type, d.Group, c.Templates
+		chosen := d.Template // ApplyTemplate sets d.Template: check them all, then take the chosen one
+		for name := range c.Templates {
+			if err := d.ApplyTemplate(name); err != nil {
 				return fmt.Errorf("device %d: %w", i, err)
 			}
 		}
-		if d.Template != "" {
-			if d.Modbus != nil {
-				return fmt.Errorf("device %d: templates are for zigbee2mqtt devices", i)
-			}
-			if c.Templates[d.Template] == nil {
-				return fmt.Errorf("device %d: no template %q", i, d.Template)
-			}
-			d.own, d.baseType, d.baseGroup, d.templates = d.Sensors, d.Type, d.Group, c.Templates
-			chosen := d.Template // ApplyTemplate sets d.Template: check them all, then take the chosen one
-			for name := range c.Templates {
-				if err := d.ApplyTemplate(name); err != nil {
-					return fmt.Errorf("device %d: %w", i, err)
-				}
-			}
-			d.ApplyTemplate(chosen)
-		}
+		d.ApplyTemplate(chosen)
 	}
 	return nil
 }
