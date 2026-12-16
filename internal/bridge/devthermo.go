@@ -7,6 +7,7 @@ package bridge
 // hotter=0 leaves the device alone (it works as set on its panel); termostat=0 / hotter=0 send mode off.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -89,6 +90,7 @@ type devProp struct {
 
 type devThermoState struct {
 	mode, setpoint, deadzone, preset, sensor devProp
+	hotterWas                                int32  // hotter before the button of the device turned it off
 	last                                     string // the last out/log line of a change sent: one line per change
 }
 
@@ -143,7 +145,7 @@ func (s *State) feedDevThermo(m map[string]any, now time.Time) (int, []Msg) {
 // report, before it took what the bridge sent, does not count). Caller holds mu.
 func (s *State) devManual(pm, ps, pd devProp, now time.Time) []Msg {
 	t := s.dev.Thermostat
-	if (s.sched.Hotter != 1 && s.sched.Hotter != 2) || s.sched.Lschm[0] > 0 {
+	if s.sched.Lschm[0] > 0 {
 		return nil
 	}
 	synced, h := s.Synced(), s.hour(now)
@@ -151,10 +153,17 @@ func (s *State) devManual(pm, ps, pd devProp, now time.Time) []Msg {
 		return prev.known && cur.known && devSame(prev.val, want) && !devSame(cur.val, want)
 	}
 	var l []string
-	if moved(pm, s.dt.mode, t.On) && fmt.Sprint(s.dt.mode.val) == t.Off {
-		s.sched.Hotter = 0
+	on := s.sched.Hotter == 1 || s.sched.Hotter == 2
+	switch {
+	case !on && s.sched.Hotter == 0 && moved(pm, s.dt.mode, t.Off) && fmt.Sprint(s.dt.mode.val) == t.On:
+		// on by the button of the device: the bridge leads it again, as before it was turned off
+		s.sched.Hotter = cmp.Or(s.dt.hotterWas, 1)
+		l = append(l, "hotter="+itoa(s.sched.Hotter))
+	case !on:
+	case moved(pm, s.dt.mode, t.On) && fmt.Sprint(s.dt.mode.val) == t.Off:
+		s.dt.hotterWas, s.sched.Hotter = s.sched.Hotter, 0
 		l = append(l, "hotter=0")
-	} else {
+	default:
 		if f, ok := s.dt.setpoint.val.(float64); ok && moved(ps, s.dt.setpoint, s.devLevel(synced, h)) {
 			v := levelOf(f)
 			s.sched.Ctempl, s.sched.Dtempl, s.sched.Ntempl = v, v, v

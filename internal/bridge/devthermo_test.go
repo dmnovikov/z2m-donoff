@@ -202,6 +202,11 @@ func TestDevThermo(t *testing.T) {
 	if rs := s.Tick(t4.Add(2800 * time.Millisecond)); len(rs) != 0 {
 		t.Errorf("after off on the device: %+v", rs)
 	}
+	// on by the button again: hotter as before, the bridge leads it again
+	_, logs, _ = s.Feed([]byte(`{"system_mode":"heat"}`), t4.Add(2900*time.Millisecond))
+	if len(logs) != 1 || logs[0].Payload != "L:thermostat set on the device: hotter=1" || s.sched.Hotter != 1 {
+		t.Errorf("on on the device: %+v hotter=%d", logs, s.sched.Hotter)
+	}
 	// lschm on relay 1 ends it, as with a relay
 	s.Command("hotter=1", t4.Add(3*time.Second))
 	s.sched.Lschm[0] = 2
