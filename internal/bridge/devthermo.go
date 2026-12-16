@@ -345,9 +345,11 @@ func (s *State) devTsensor(val string, now time.Time) (r Reply, set bool) {
 		r.Info = "E:no such sensor, tsensors=" + strings.Join(s.devTsensors(), ",")
 		return r, false
 	}
+	temps := s.devTempsOn()
 	s.sched.Tsensor = val
 	s.dt.sensor.sent, s.dt.sensor.sentAt = v, now
 	r.Info, r.Set = "N:tsensor="+val, map[string]any{t.Sensor: v}
+	r.Meta = s.devTempsOn() != temps // the device has not told its mode yet: tsensor names the temperature
 	return r, true
 }
 
@@ -372,6 +374,17 @@ func (s *State) devTsensorShow(what string) string {
 		return "tsensors=" + strings.Join(s.devTsensors(), ",")
 	}
 	return ""
+}
+
+// devTempsOn: which sensors hold a value now, as a string to compare. Caller holds mu.
+func (s *State) devTempsOn() string {
+	var b strings.Builder
+	for _, sn := range s.dev.Sensors {
+		if s.devTempOn(sn.Name) {
+			b.WriteString(sn.Name + ",")
+		}
+	}
+	return b.String()
 }
 
 // devTempOn: the sensor holds a value now; false for a temperature of Temps that is not of the sensor mode

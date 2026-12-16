@@ -81,7 +81,11 @@ func (s *State) Feed(payload []byte, now time.Time) (int, []Msg, error) {
 		n++
 	}
 	changed := s.feedRelays(m, now)
+	temps := s.devTempsOn()
 	k, logs := s.feedDevThermo(m, now)
+	if s.devTempsOn() != temps { // the device follows another sensor: out/meta names the other temperature
+		logs = append(logs, Msg{Sub: "out/meta", Payload: s.meta(), Retained: true})
+	}
 	n += k
 	changed = append(changed, logs...)
 	for _, r := range s.dev.Relays {
@@ -184,14 +188,19 @@ func (s *State) text(i int, now time.Time) string {
 
 // Meta is out/meta (retained), as donoff2 sends it on connect.
 func (s *State) Meta() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.meta()
+}
+
+// meta: out/meta. Caller holds mu.
+func (s *State) meta() string {
 	type ms struct {
 		Name string `json:"name"`
 		Unit string `json:"unit"`
 		Mult int64  `json:"mult"`
 		Reg  int    `json:"reg"`
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	m := struct {
 		Type     string `json:"type"`
 		Link     string `json:"link"` // how the device reaches the bridge: zigbee or modbus
@@ -205,7 +214,9 @@ func (s *State) Meta() string {
 		m.Link = "modbus"
 	}
 	for _, sn := range s.dev.Sensors {
-		m.Sensors = append(m.Sensors, ms{sn.Name, sn.Unit, sn.Mult, sn.Reg})
+		if s.devTempOn(sn.Name) { // a thermostat device: only the temperature of the sensor it follows
+			m.Sensors = append(m.Sensors, ms{sn.Name, sn.Unit, sn.Mult, sn.Reg})
+		}
 	}
 	if s.sched.Rsensor != "" {
 		m.Sensors = append(m.Sensors, ms{"temp_remote", "C", 100, 168})
@@ -233,6 +244,9 @@ func (s *State) Round(now time.Time) []Msg {
 	synced := s.Synced()
 	var out []Msg
 	for i, sn := range s.dev.Sensors {
+		if !s.devTempOn(sn.Name) { // not in out/meta: the panel drops it
+			continue
+		}
 		out = append(out, Msg{Sub: "out/sensors/" + sn.Name, Payload: s.text(i, now)})
 		if !synced || !s.fresh(i, now) {
 			continue
@@ -251,6 +265,9 @@ func (s *State) Round(now time.Time) []Msg {
 		var b strings.Builder
 		b.WriteString(`{"timestamp":"` + ts + `"`)
 		for i, sn := range s.dev.Sensors {
+			if !s.devTempOn(sn.Name) {
+				continue
+			}
 			k, _ := json.Marshal(sn.Key)
 			b.WriteString("," + string(k) + `:"` + s.text(i, now) + `"`)
 		}

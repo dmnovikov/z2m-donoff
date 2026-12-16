@@ -49,8 +49,11 @@ func TestDevThermo(t *testing.T) {
 	if m, _ := find(r0, "out/sensors/temp_out"); m.Payload != "23.60" {
 		t.Errorf("temp_out = %q", m.Payload)
 	}
-	if m, _ := find(r0, "out/sensors/temp_ext"); m.Payload != "-127.00" {
-		t.Errorf("temp_ext = %q", m.Payload)
+	if m, ok := find(r0, "out/sensors/temp_ext"); ok {
+		t.Errorf("temp_ext published: %q", m.Payload)
+	}
+	if strings.Contains(s.Meta(), `"temp_ext"`) || !strings.Contains(s.Meta(), `"temp_out"`) {
+		t.Errorf("meta: %s", s.Meta())
 	}
 	if m, _ := find(r0, "out/relays/r1"); m.Payload != "1" {
 		t.Errorf("r1 (the heater) = %q", m.Payload)
@@ -73,16 +76,22 @@ func TestDevThermo(t *testing.T) {
 		}
 	}
 	t1 = t1.Add(2 * time.Second)
-	if r := s.Command("tsensor=temp_ext", t1); r.Info != "N:tsensor=temp_ext" || r.Set["sensor"] != "external" || len(r.Set) != 1 {
+	if r := s.Command("tsensor=temp_ext", t1); r.Info != "N:tsensor=temp_ext" || r.Set["sensor"] != "external" || len(r.Set) != 1 || !r.Meta {
 		t.Fatalf("tsensor: %+v", r)
 	}
 	s.Feed([]byte(`{"sensor":"external","local_temperature":22}`), t1)
+	if m := s.Meta(); !strings.Contains(m, `"temp_ext"`) || strings.Contains(m, `"temp_out"`) {
+		t.Errorf("meta of external: %s", m)
+	}
 	r1 := s.Round(t1)
 	if m, _ := find(r1, "out/sensors/temp_ext"); m.Payload != "22.00" {
 		t.Errorf("external: temp_ext = %q", m.Payload)
 	}
-	if m, _ := find(r1, "out/sensors/temp_out"); m.Payload != "-127.00" {
-		t.Errorf("external: temp_out = %q", m.Payload)
+	if m, ok := find(r1, "out/sensors/temp_out"); ok {
+		t.Errorf("external: temp_out published: %q", m.Payload)
+	}
+	if m, _ := find(r1, "out/sensors/therm_json"); strings.Contains(m.Payload, `"temp"`) || !strings.Contains(m.Payload, `"temp_ext"`) {
+		t.Errorf("group: %q", m.Payload)
 	}
 	if _, ok := find(r1, "out/sensors/temp_out_json"); ok {
 		t.Error("a temperature of another mode has a _json")
@@ -142,8 +151,8 @@ func TestDevThermo(t *testing.T) {
 	// set by hand on the panel of the device: the setpoint becomes all the levels (saved), the sensor of
 	// tsensor is set back while hotter is on
 	_, logs, _ := s.Feed([]byte(`{"current_heating_setpoint":25,"sensor":"internal"}`), t2.Add(time.Second))
-	if len(logs) != 1 || logs[0].Payload != "L:thermostat set on the device: atempl=25" {
-		t.Errorf("log of the device: %+v", logs)
+	if len(logs) != 2 || logs[0].Payload != "L:thermostat set on the device: atempl=25" || logs[1].Sub != "out/meta" {
+		t.Errorf("log of the device, meta of the sensor: %+v", logs)
 	}
 	if got := setOf(s.Tick(t2.Add(2 * time.Second))); len(got) != 1 || got["sensor"] != "external" {
 		t.Errorf("after the setpoint on the device: %v", got)
