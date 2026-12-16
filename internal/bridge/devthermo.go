@@ -9,6 +9,7 @@ package bridge
 import (
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"sort"
 	"strconv"
@@ -115,12 +116,14 @@ func devRead(p *devProp, prop string, m map[string]any) bool {
 	return true
 }
 
-// feedDevThermo takes the thermostat properties of a message; how many were there. Caller holds mu.
-func (s *State) feedDevThermo(m map[string]any, now time.Time) int {
+// feedDevThermo takes the thermostat properties of a message; how many were there, and out/log of a
+// change made on the device itself. Caller holds mu.
+func (s *State) feedDevThermo(m map[string]any, now time.Time) (int, []Msg) {
 	t := s.dev.Thermostat
 	if t == nil {
-		return 0
+		return 0, nil
 	}
+	pm, ps, pd := s.dt.mode, s.dt.setpoint, s.dt.deadzone
 	n := 0
 	for _, x := range []struct {
 		p    *devProp
@@ -131,7 +134,66 @@ func (s *State) feedDevThermo(m map[string]any, now time.Time) int {
 		}
 	}
 	s.devFollowSensor(now)
-	return n
+	return n, s.devManual(pm, ps, pd, now)
+}
+
+// devManual: while hotter is on, a value set on the device itself becomes the donoff setting, saved:
+// the setpoint all the levels (atempl; with hotter=2 the whole tmatrix too), the dead zone tdelta, mode
+// off hotter=0. A change on the device: it had the value the bridge wants and tells another one (a late
+// report, before it took what the bridge sent, does not count). Caller holds mu.
+func (s *State) devManual(pm, ps, pd devProp, now time.Time) []Msg {
+	t := s.dev.Thermostat
+	if (s.sched.Hotter != 1 && s.sched.Hotter != 2) || s.sched.Lschm[0] > 0 {
+		return nil
+	}
+	synced, h := s.Synced(), s.hour(now)
+	moved := func(prev, cur devProp, want any) bool {
+		return prev.known && cur.known && devSame(prev.val, want) && !devSame(cur.val, want)
+	}
+	var l []string
+	if moved(pm, s.dt.mode, t.On) && fmt.Sprint(s.dt.mode.val) == t.Off {
+		s.sched.Hotter = 0
+		l = append(l, "hotter=0")
+	} else {
+		if f, ok := s.dt.setpoint.val.(float64); ok && moved(ps, s.dt.setpoint, s.devLevel(synced, h)) {
+			v := levelOf(f)
+			s.sched.Ctempl, s.sched.Dtempl, s.sched.Ntempl = v, v, v
+			if s.sched.Hotter == 2 {
+				for i := range s.sched.Tmatrix {
+					s.sched.Tmatrix[i] = v
+				}
+			}
+			l = append(l, "atempl="+fnum(f))
+		}
+		if f, ok := s.dt.deadzone.val.(float64); ok && t.Deadzone != "" && moved(pd, s.dt.deadzone, s.devDeadzone()) {
+			s.sched.Tdelta = deltaOf(f)
+			l = append(l, "tdelta="+itoa(s.sched.Tdelta))
+		}
+	}
+	if len(l) == 0 {
+		return nil
+	}
+	if err := s.save(); err != nil {
+		log.Printf("%s save: %v", s.Prefix(), err)
+	}
+	s.dt.last = ""
+	return []Msg{{Sub: "out/log", Payload: "L:thermostat set on the device: " + strings.Join(l, ", ")}}
+}
+
+// levelOf: a setpoint in C as a level setting: whole degrees as they are (21), else hundredths (2050).
+func levelOf(f float64) int32 {
+	if f == math.Trunc(f) && f > -100 && f < 100 {
+		return int32(f)
+	}
+	return int32(math.Round(f * 100))
+}
+
+// deltaOf: a dead zone in C as tdelta: tenths below 5 C (1 C = 10), else hundredths (toDelta100).
+func deltaOf(f float64) int32 {
+	if t := math.Round(f * 10); t < 50 && math.Abs(f*10-t) < 1e-6 {
+		return int32(t)
+	}
+	return int32(math.Round(f * 100))
 }
 
 // devFollowSensor: tsensor is always the sensor the device follows. Not chosen yet, or hotter off (the

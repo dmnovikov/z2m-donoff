@@ -81,7 +81,9 @@ func (s *State) Feed(payload []byte, now time.Time) (int, []Msg, error) {
 		n++
 	}
 	changed := s.feedRelays(m, now)
-	n += s.feedDevThermo(m, now)
+	k, logs := s.feedDevThermo(m, now)
+	n += k
+	changed = append(changed, logs...)
 	for _, r := range s.dev.Relays {
 		if _, ok := relayValue(r, m); ok {
 			n++

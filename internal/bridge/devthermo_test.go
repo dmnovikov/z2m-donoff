@@ -36,6 +36,10 @@ func TestDevThermo(t *testing.T) {
 	d := thermDevice(t)
 	t0 := time.Date(2026, 12, 13, 10, 0, 0, 0, time.Local)
 	s := newState(d, "test", t0)
+	store := filepath.Join(t.TempDir(), "therm.json")
+	if err := s.LoadSchedule(store); err != nil {
+		t.Fatal(err)
+	}
 	s.Feed([]byte(`{"local_temperature":23.6,"current_heating_setpoint":21,"running_state":"heat","linkquality":240}`), t0)
 	if rs := s.Tick(t0); len(rs) != 0 {
 		t.Fatalf("hotter=0 must leave the device alone: %+v", rs)
@@ -135,11 +139,36 @@ func TestDevThermo(t *testing.T) {
 	if a := s.Command("sh tdevice", t2).Info; a != "tdevice=mode=heat,set=22.5,dz=0.5,preset=manual,sensor=external" {
 		t.Errorf("sh tdevice: %q", a)
 	}
-	// set by hand on the panel of the device: the bridge sets it back
-	s.Feed([]byte(`{"current_heating_setpoint":25,"sensor":"internal"}`), t2.Add(time.Second))
-	if got := setOf(s.Tick(t2.Add(2 * time.Second))); len(got) != 2 || got["current_heating_setpoint"] != 22.5 || got["sensor"] != "external" {
-		t.Errorf("back to the level: %v", got)
+	// set by hand on the panel of the device: the setpoint becomes all the levels (saved), the sensor of
+	// tsensor is set back while hotter is on
+	_, logs, _ := s.Feed([]byte(`{"current_heating_setpoint":25,"sensor":"internal"}`), t2.Add(time.Second))
+	if len(logs) != 1 || logs[0].Payload != "L:thermostat set on the device: atempl=25" {
+		t.Errorf("log of the device: %+v", logs)
 	}
+	if got := setOf(s.Tick(t2.Add(2 * time.Second))); len(got) != 1 || got["sensor"] != "external" {
+		t.Errorf("after the setpoint on the device: %v", got)
+	}
+	if a := s.Command("sh tls", t2.Add(3*time.Second)).Info; a != "C=25,D=25,N=25 dT=5" {
+		t.Errorf("levels: %q", a)
+	}
+	if b, _ := os.ReadFile(store); !strings.Contains(string(b), `"ctempl": 25`) {
+		t.Errorf("not saved: %s", b)
+	}
+	// the dead zone by hand: tdelta
+	_, logs, _ = s.Feed([]byte(`{"deadzone_temperature":1.5}`), t2.Add(4*time.Second))
+	if len(logs) != 1 || logs[0].Payload != "L:thermostat set on the device: tdelta=15" || s.sched.Tdelta != 15 {
+		t.Errorf("dead zone: %+v %d", logs, s.sched.Tdelta)
+	}
+	// a late report: the bridge sent 23, the device still tells 25 (the value before), then takes it
+	t2 = t2.Add(6 * time.Second)
+	s.Command("atempl=23", t2)
+	if got := setOf(s.Tick(t2.Add(time.Second))); got["current_heating_setpoint"] != 23.0 {
+		t.Fatalf("atempl=23: %v", got)
+	}
+	if _, logs, _ = s.Feed([]byte(`{"current_heating_setpoint":25}`), t2.Add(2*time.Second)); len(logs) != 0 || s.sched.Ctempl != 23 {
+		t.Errorf("a late report taken for a change: %+v %d", logs, s.sched.Ctempl)
+	}
+	s.Feed([]byte(`{"current_heating_setpoint":23}`), t2.Add(3*time.Second))
 	// day and night by cschm1, with the clock
 	s.Synced = func() bool { return true }
 	t3 := t2.Add(10 * time.Second)
@@ -162,6 +191,16 @@ func TestDevThermo(t *testing.T) {
 	}
 	if rs := s.Tick(t4.Add(time.Second)); len(rs) != 0 {
 		t.Errorf("after termostat=0: %+v", rs)
+	}
+	// off by the button of the device: hotter=0, the bridge leaves it off
+	s.Command("hotter=1", t4.Add(2*time.Second))
+	s.Tick(t4.Add(2500 * time.Millisecond))
+	s.Feed([]byte(`{"system_mode":"heat"}`), t4.Add(2600*time.Millisecond))
+	if _, logs, _ := s.Feed([]byte(`{"system_mode":"off"}`), t4.Add(2700*time.Millisecond)); len(logs) != 1 || s.sched.Hotter != 0 {
+		t.Errorf("off on the device: %+v hotter=%d", logs, s.sched.Hotter)
+	}
+	if rs := s.Tick(t4.Add(2800 * time.Millisecond)); len(rs) != 0 {
+		t.Errorf("after off on the device: %+v", rs)
 	}
 	// lschm on relay 1 ends it, as with a relay
 	s.Command("hotter=1", t4.Add(3*time.Second))
