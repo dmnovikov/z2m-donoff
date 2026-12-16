@@ -98,16 +98,22 @@ type Config struct {
 // type, stale, group, poll, get, relays and thermostat when it has none of its own; its sensors come
 // first, the device's own sensors after them.
 type Profile struct {
-	Models     []string   `json:"models,omitempty"` // zigbee2mqtt models ("X5H-GB-B") that "auto" adds with it
-	Prefix     string     `json:"prefix,omitempty"` // dev_id of those: prefix + number, thermzb2
-	Type       string     `json:"type,omitempty"`
-	Stale      int        `json:"stale,omitempty"`
-	Group      string     `json:"group,omitempty"`
-	Sensors    []Sensor   `json:"sensors,omitempty"`
-	Relays     []Relay    `json:"relays,omitempty"`
-	Poll       int        `json:"poll,omitempty"`
-	Get        []string   `json:"get,omitempty"`
-	Thermostat *DevThermo `json:"thermostat,omitempty"`
+	Models   []string          `json:"models,omitempty"`   // zigbee2mqtt models ("X5H-GB-B") that "auto" adds with it
+	Prefix   string            `json:"prefix,omitempty"`   // dev_id of those: prefix + number, thermzb2
+	Prefixes map[string]string `json:"prefixes,omitempty"` // model -> prefix, for a profile of several models
+	// Exposes: the sensors are made from what zigbee2mqtt says the device has (auto devices only)
+	Exposes []ExposeRule `json:"exposes,omitempty"`
+	// Reinterview: zigbee2mqtt interviews the device again when it announces itself (it rebooted),
+	// as its model and endpoints can change with what is connected to it
+	Reinterview bool       `json:"reinterview,omitempty"`
+	Type        string     `json:"type,omitempty"`
+	Stale       int        `json:"stale,omitempty"`
+	Group       string     `json:"group,omitempty"`
+	Sensors     []Sensor   `json:"sensors,omitempty"`
+	Relays      []Relay    `json:"relays,omitempty"`
+	Poll        int        `json:"poll,omitempty"`
+	Get         []string   `json:"get,omitempty"`
+	Thermostat  *DevThermo `json:"thermostat,omitempty"`
 }
 
 // applyProfile fills the device from its profile (copies: check() sets defaults in place).

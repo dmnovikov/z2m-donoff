@@ -127,6 +127,8 @@ type runner struct {
 	devs    []*Device // of the config and added: what Known looks at
 	autos   []AutoDev // in auto.json
 	unknown map[string]bool
+
+	interviewed map[string]time.Time // ieee -> when asked to interview it again
 }
 
 func (b *runner) all() []*target {
@@ -177,10 +179,9 @@ func (b *runner) zsub(cl mqtt.Client, t *target) {
 func (b *runner) add(d *Device, now time.Time) error {
 	c := b.c
 	t := &target{st: NewState(d, b.fw, now), topic: c.Base + "/" + d.Z2M, polled: now}
-	if len(d.Relays) > 0 || d.Template != "" { // schedules, the template
-		if err := t.st.LoadSchedule(filepath.Join(c.StateDir, d.User+"_"+d.DevID+".json")); err != nil {
-			return err
-		}
+	// the settings (tz too: a device of sensors only keeps it as well), schedules, the template
+	if err := t.st.LoadSchedule(filepath.Join(c.StateDir, d.User+"_"+d.DevID+".json")); err != nil {
+		return err
 	}
 	id := d.ClientID
 	if id == "" {
@@ -231,7 +232,8 @@ func (b *runner) add(d *Device, now time.Time) error {
 	return nil
 }
 
-// devices: zigbee2mqtt/bridge/devices. A device of a model of a profile, not known, is added.
+// devices: zigbee2mqtt/bridge/devices. A device of a model of a profile, not known, is added; an added one
+// whose model or exposes changed is made again.
 func (b *runner) devices(payload []byte) {
 	l, err := ParseDevices(payload)
 	if err != nil {
@@ -241,7 +243,10 @@ func (b *runner) devices(payload []byte) {
 	b.autoMu.Lock() // one list at a time: two lists in a row must not add a device twice
 	defer b.autoMu.Unlock()
 	for _, z := range l {
-		d := b.pick(z)
+		d, old := b.pick(z)
+		if old != nil {
+			b.remove(old)
+		}
 		if d == nil {
 			continue
 		}
@@ -251,27 +256,54 @@ func (b *runner) devices(payload []byte) {
 	}
 }
 
-// pick: the device to add for z, nil = none (known, no profile, not ready). Keeps it in auto.json.
-func (b *runner) pick(z ZDevice) *Device {
+// remove stops a device: its zigbee2mqtt topics, its donoff connection (out/status offline first).
+func (b *runner) remove(t *target) {
+	b.mu.Lock()
+	b.ts = slices.DeleteFunc(b.ts, func(x *target) bool { return x == t })
+	b.zs = slices.DeleteFunc(b.zs, func(x *target) bool { return x == t })
+	b.devs = slices.DeleteFunc(b.devs, func(x *Device) bool { return x == t.st.dev })
+	b.mu.Unlock()
+	if b.src != nil && b.src.IsConnected() {
+		wait(b.src.Unsubscribe(t.topic, t.topic+"/availability"), "unsubscribe "+t.topic)
+	}
+	if t.c != nil {
+		t.pub(Msg{Sub: "out/status", Payload: "offline", Retained: true})
+		t.c.Disconnect(500)
+	}
+}
+
+// targetOf: the running device of the topic, nil = none. Under mu.
+func (b *runner) targetOf(topic string) *target {
+	for _, t := range b.ts {
+		if t.topic == topic {
+			return t
+		}
+	}
+	return nil
+}
+
+// pick: the device to add for z, nil = none (known, no profile, not ready); old: the running device it
+// replaces (its model or exposes changed). Keeps it in auto.json.
+func (b *runner) pick(z ZDevice) (*Device, *target) {
 	if z.Type == "Coordinator" || !z.Interview || z.Def == nil {
-		return nil
+		return nil, nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for i, a := range b.autos {
-		if strings.EqualFold(a.IEEE, z.IEEE) {
-			if a.Z2M != z.Name { // renamed in zigbee2mqtt: the topic is new, the device the same
-				log.Printf("auto: %s renamed %s -> %s in zigbee2mqtt: restart the bridge to follow it", a.IEEE, a.Z2M, z.Name)
-				b.autos[i].Z2M = z.Name
-				if err := SaveAuto(b.c, b.autos); err != nil {
-					log.Printf("auto: %v", err)
-				}
-			}
-			return nil
+		if !strings.EqualFold(a.IEEE, z.IEEE) {
+			continue
 		}
+		if a.Z2M != z.Name { // renamed in zigbee2mqtt: the topic is new, the device the same
+			log.Printf("auto: %s renamed %s -> %s in zigbee2mqtt: restart the bridge to follow it", a.IEEE, a.Z2M, z.Name)
+			b.autos[i].Z2M = z.Name
+			b.saveAuto()
+			return nil, nil
+		}
+		return b.again(i, z)
 	}
 	if Known(z, b.devs) {
-		return nil
+		return nil, nil
 	}
 	prof := b.c.ProfileOf(z.Def.Model)
 	if prof == "" {
@@ -279,27 +311,109 @@ func (b *runner) pick(z ZDevice) *Device {
 			b.unknown[z.IEEE] = true
 			log.Printf("auto: %s %s %s: no profile names this model", z.Name, z.Def.Vendor, z.Def.Model)
 		}
-		return nil
+		return nil, nil
 	}
-	a := AutoDev{IEEE: z.IEEE, Z2M: z.Name, DevID: b.c.NextDevID(b.c.Profiles[prof].Prefix), Profile: prof}
+	p := b.c.Profiles[prof]
+	a := AutoDev{IEEE: z.IEEE, Z2M: z.Name, DevID: b.c.NextDevID(p.PrefixOf(z.Def.Model)), Profile: prof,
+		Model: z.Def.Model, Exposes: p.ExposesOf(z)}
 	d, err := b.c.AutoDevice(a)
 	if err != nil {
 		log.Printf("auto: %v", err)
-		return nil
+		return nil, nil
 	}
 	b.autos = append(b.autos, a)
 	b.devs = append(b.devs, d) // known at once, before add
+	b.saveAuto()
+	log.Printf("auto: %s %s %s -> /%s/%s/ (profile %s)", z.Name, z.Def.Vendor, z.Def.Model, d.User, d.DevID, prof)
+	return d, nil
+}
+
+// again: the device i of auto.json, seen in bridge/devices; made again if its model or exposes changed.
+// Under mu.
+func (b *runner) again(i int, z ZDevice) (*Device, *target) {
+	a := b.autos[i]
+	if a.Model == "" { // a file of an older bridge: the model now is the one it was added with
+		b.autos[i].Model = z.Def.Model
+		b.saveAuto()
+		a = b.autos[i]
+	}
+	prof := b.c.ProfileOf(z.Def.Model)
+	if prof == "" {
+		if a.Model != z.Def.Model && !b.unknown[z.IEEE+z.Def.Model] {
+			b.unknown[z.IEEE+z.Def.Model] = true
+			log.Printf("auto: /%s/%s/ is %s %s now: no profile names it, the device stays as it was", b.c.Auto.User, a.DevID, z.Def.Vendor, z.Def.Model)
+		}
+		return nil, nil
+	}
+	p := b.c.Profiles[prof]
+	n := AutoDev{IEEE: a.IEEE, Z2M: a.Z2M, DevID: a.DevID, Profile: prof, Model: z.Def.Model, Exposes: p.ExposesOf(z)}
+	if n.Profile == a.Profile && n.Model == a.Model && slices.Equal(n.Exposes, a.Exposes) {
+		return nil, nil
+	}
+	key := b.c.Auto.User + "/" + a.DevID
+	same := false
+	if op := b.c.Profiles[a.Profile]; op != nil && op.PrefixOf(a.Model) == p.PrefixOf(n.Model) {
+		same = true
+		delete(b.c.seen, key) // the same dev_id, made again
+	} else {
+		n.DevID = b.c.NextDevID(p.PrefixOf(n.Model))
+	}
+	d, err := b.c.AutoDevice(n)
+	if err != nil {
+		if same {
+			b.c.seen[key] = true
+		}
+		log.Printf("auto: %v", err)
+		return nil, nil
+	}
+	old := b.targetOf(b.c.Base + "/" + a.Z2M)
+	b.autos[i] = n
+	b.devs = append(b.devs, d)
+	b.saveAuto()
+	log.Printf("auto: %s %s %s (%d sensors) -> /%s/%s/ instead of /%s/%s/ %s %d sensors", z.Name, z.Def.Vendor, n.Model,
+		len(n.Exposes), d.User, d.DevID, d.User, a.DevID, a.Model, len(a.Exposes))
+	return d, old
+}
+
+func (b *runner) saveAuto() {
 	if err := SaveAuto(b.c, b.autos); err != nil {
 		log.Printf("auto: %v", err)
 	}
-	log.Printf("auto: %s %s %s -> /%s/%s/ (profile %s)", z.Name, z.Def.Vendor, z.Def.Model, d.User, d.DevID, prof)
-	return d
+}
+
+// announced: a device announced itself (it started). One of a profile with "reinterview" is interviewed
+// again, a little later, at most once a minute: its model and exposes come with the interview.
+func (b *runner) announced(payload []byte) {
+	var e struct {
+		Type string `json:"type"`
+		Data struct {
+			IEEE string `json:"ieee_address"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(payload, &e) != nil || e.Type != "device_announce" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, a := range b.autos {
+		p := b.c.Profiles[a.Profile]
+		if !strings.EqualFold(a.IEEE, e.Data.IEEE) || p == nil || !p.Reinterview {
+			continue
+		}
+		if now := time.Now(); now.Sub(b.interviewed[a.IEEE]) >= time.Minute {
+			b.interviewed[a.IEEE] = now
+			log.Printf("auto: /%s/%s/ announced itself: interview it again", b.c.Auto.User, a.DevID)
+			time.AfterFunc(3*time.Second, func() {
+				zpub(b.src, b.c.Base+"/bridge/request/device/interview", map[string]any{"id": a.IEEE})
+			})
+		}
+	}
 }
 
 // Run the bridge until ctx is done.
 func Run(ctx context.Context, c *Config, fw string) error {
 	now := time.Now()
-	b := &runner{c: c, fw: fw, ctx: ctx, unknown: map[string]bool{}}
+	b := &runner{c: c, fw: fw, ctx: ctx, unknown: map[string]bool{}, interviewed: map[string]time.Time{}}
 	so := options(c.Source, "z2m-donoff-src-"+host())
 	so.SetOnConnectHandler(func(cl mqtt.Client) {
 		log.Printf("source %s: connected", c.Source.Server)
@@ -320,6 +434,9 @@ func Run(ctx context.Context, c *Config, fw string) error {
 		if c.Auto != nil {
 			cl.Subscribe(c.Base+"/bridge/devices", 0, func(_ mqtt.Client, m mqtt.Message) {
 				go b.devices(m.Payload()) // not in the callback: add subscribes, and waits
+			})
+			cl.Subscribe(c.Base+"/bridge/event", 0, func(_ mqtt.Client, m mqtt.Message) {
+				b.announced(m.Payload())
 			})
 		}
 	})
