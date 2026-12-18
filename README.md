@@ -221,6 +221,26 @@ zigbee2mqtt пишет `temperature_10`, `temperature_11`, и имя датчи�
   (`bridge/request/device/interview`, не чаще раза в минуту): сам zigbee2mqtt знакомое устройство повторно не
   опрашивает, а модель и точки после перезапуска могли смениться.
 
+Датчики и термостат в одном профиле: плата lab240 с прошивкой [donoff-h2](https://github.com/dmnovikov/donoff-h2)
+(модель `donoff-zsens`) публикует найденные датчики и держит термостат с реле, который сама регулирует по любому
+из них. Датчики — из `exposes`, к ним добавляются `sensors` профиля, реле и термостат:
+
+```json
+"zsens": {
+  "models": ["donoff-zsens"], "prefix": "zs",
+  "type": "sensor-zigbee", "stale": 180, "group": "zsens_json", "reinterview": true,
+  "exposes": [ ...как у lab240... ],
+  "sensors": [{"name": "temp_set", "fields": ["occupied_heating_setpoint"], "mult": 100, "unit": "C", "key": "setpoint"}],
+  "relays": [{"name": "r1", "property": "running_state", "on": "heat", "off": "idle", "read_only": true}],
+  "thermostat": {"mode": "system_mode", "on": "heat", "off": "off", "setpoint": "occupied_heating_setpoint",
+    "min": 5, "max": 35, "step": 0.5, "deadzone": "hysteresis", "deadzone_min": 0.1, "deadzone_max": 5,
+    "sensor": "sensor",
+    "sensors": {"temp_out": "ds1", "temp_out2": "ds2", "ntc1": "ntc1", "ntc2": "ntc2", "temp_bmp": "bmp"}}
+}
+```
+
+`tsensor=ntc2;` — плата регулирует по ntc2; `hotter=1` — нагрев включён, уставка — уровень часа.
+
 Сохранённые настройки (`tz` и прочие с `;`) теперь хранятся у всех устройств, и у тех, где только датчики.
 
 ## Шаблоны: какой датчик передаёт модуль PTVO
