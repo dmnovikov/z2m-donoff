@@ -314,8 +314,10 @@ func (b *runner) pick(z ZDevice) (*Device, *target) {
 		return nil, nil
 	}
 	p := b.c.Profiles[prof]
-	a := AutoDev{IEEE: z.IEEE, Z2M: z.Name, DevID: b.c.NextDevID(p.PrefixOf(z.Def.Model)), Profile: prof,
-		Model: z.Def.Model, Exposes: p.ExposesOf(z)}
+	pre := p.PrefixOf(z.Def.Model)
+	id := b.c.nameFor(b.autos, -1, pre)
+	a := AutoDev{IEEE: z.IEEE, Z2M: z.Name, DevID: id, Profile: prof,
+		Model: z.Def.Model, Exposes: p.ExposesOf(z), Names: map[string]string{pre: id}}
 	d, err := b.c.AutoDevice(a)
 	if err != nil {
 		log.Printf("auto: %v", err)
@@ -346,23 +348,25 @@ func (b *runner) again(i int, z ZDevice) (*Device, *target) {
 		return nil, nil
 	}
 	p := b.c.Profiles[prof]
-	n := AutoDev{IEEE: a.IEEE, Z2M: a.Z2M, DevID: a.DevID, Profile: prof, Model: z.Def.Model, Exposes: p.ExposesOf(z)}
+	n := AutoDev{IEEE: a.IEEE, Z2M: a.Z2M, DevID: a.DevID, Profile: prof, Model: z.Def.Model, Exposes: p.ExposesOf(z),
+		Names: map[string]string{}}
+	for k, v := range a.Names {
+		n.Names[k] = v
+	}
 	if n.Profile == a.Profile && n.Model == a.Model && slices.Equal(n.Exposes, a.Exposes) {
 		return nil, nil
 	}
 	key := b.c.Auto.User + "/" + a.DevID
-	same := false
-	if op := b.c.Profiles[a.Profile]; op != nil && op.PrefixOf(a.Model) == p.PrefixOf(n.Model) {
-		same = true
-		delete(b.c.seen, key) // the same dev_id, made again
-	} else {
-		n.DevID = b.c.NextDevID(p.PrefixOf(n.Model))
+	pre := p.PrefixOf(n.Model)
+	if op := b.c.Profiles[a.Profile]; op != nil {
+		n.Names[op.PrefixOf(a.Model)] = a.DevID // kept for when it is that kind again
 	}
+	delete(b.c.seen, key) // its device goes: the same dev_id made again, or the name it had with pre
+	n.DevID = b.c.nameFor(b.autos, i, pre)
+	n.Names[pre] = n.DevID
 	d, err := b.c.AutoDevice(n)
 	if err != nil {
-		if same {
-			b.c.seen[key] = true
-		}
+		b.c.seen[key] = true
 		log.Printf("auto: %v", err)
 		return nil, nil
 	}

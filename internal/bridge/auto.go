@@ -37,6 +37,10 @@ type AutoDev struct {
 	Profile string      `json:"profile"`
 	Model   string      `json:"model,omitempty"`   // "" in a file of an older bridge: set when seen
 	Exposes []ExposeRef `json:"exposes,omitempty"` // the ones the sensors are made of (profile "exposes")
+	// Names: prefix -> dev_id the device had with it. Its model changes with what is connected to it (a
+	// meter, NTCs, a DS18B20): back to a kind it was before, it gets that name again; the names stay
+	// its own, given to no other device.
+	Names map[string]string `json:"names,omitempty"`
 }
 
 // ExposeRule: the sensor made of one property of the exposes ("temperature"; with several endpoints
@@ -228,10 +232,31 @@ func (c *Config) ProfileOf(model string) string {
 }
 
 // NextDevID: prefix + the lowest number from 1 not taken by a device of the user.
-func (c *Config) NextDevID(prefix string) string {
-	for i := 1; ; i++ {
-		id := prefix + strconv.Itoa(i)
-		if !c.seen[c.Auto.User+"/"+id] {
+func (c *Config) NextDevID(prefix string) string { return c.nameFor(nil, -1, prefix) }
+
+// nameFor: the dev_id for device i of autos (-1: a new one) of the kind prefix: the one it had with
+// it if free, else prefix + the lowest number from 1 not taken by a device of the user and not kept
+// by another device of autos.
+func (c *Config) nameFor(autos []AutoDev, i int, prefix string) string {
+	taken := func(id string) bool { return c.seen[c.Auto.User+"/"+id] }
+	if i >= 0 {
+		if id := autos[i].Names[prefix]; id != "" && !taken(id) {
+			return id
+		}
+	}
+	kept := map[string]bool{}
+	for j, a := range autos {
+		if j == i {
+			continue
+		}
+		kept[a.DevID] = true
+		for _, id := range a.Names {
+			kept[id] = true
+		}
+	}
+	for n := 1; ; n++ {
+		id := prefix + strconv.Itoa(n)
+		if !taken(id) && !kept[id] {
 			return id
 		}
 	}

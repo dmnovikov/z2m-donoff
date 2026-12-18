@@ -63,7 +63,8 @@ func TestAuto(t *testing.T) {
 		t.Errorf("renamed, added again: %+v", d)
 	}
 	l, err := LoadAuto(c)
-	if err != nil || len(l) != 2 || fmt.Sprint(l[0]) != fmt.Sprint(AutoDev{IEEE: "0xc1", Z2M: "kitchen", DevID: "thermzb2", Profile: "x5h", Model: "X5H-GB-B"}) || l[1].DevID != "thermzb4" {
+	if err != nil || len(l) != 2 || fmt.Sprint(l[0]) != fmt.Sprint(AutoDev{IEEE: "0xc1", Z2M: "kitchen", DevID: "thermzb2", Profile: "x5h", Model: "X5H-GB-B",
+		Names: map[string]string{"thermzb": "thermzb2"}}) || l[1].DevID != "thermzb4" {
 		t.Fatalf("auto.json: %+v %v", l, err)
 	}
 	// after a restart: the same names
@@ -170,6 +171,31 @@ func TestAutoExposes(t *testing.T) {
 	// a model of no profile: stays
 	if d, old := b.pick(labdev("donoff-zjsy1")); d != nil || old != nil {
 		t.Errorf("no profile, made again: %+v", d)
+	}
+	// back to a DS18B20 only: its name of then, zds1, not a new one
+	b.remove(old)
+	tg = &target{st: NewState(d, "t", time.Now()), topic: "zigbee2mqtt/0xe1"}
+	b.ts = append(b.ts, tg)
+	d, old = b.pick(labdev("donoff-zds1820", Expose{Property: "temperature"}))
+	if d == nil || old != tg || d.DevID != "zds1" {
+		t.Fatalf("back to zds: %+v %v", d, old)
+	}
+	b.remove(old)
+	b.ts = append(b.ts, &target{st: NewState(d, "t", time.Now()), topic: "zigbee2mqtt/0xe1"})
+	// another board with NTCs: zntc1 stays the first one's
+	z2 := labdev("donoff-zntc4", Expose{Property: "temperature_20", Endpoint: "20"})
+	z2.IEEE, z2.Name = "0xe2", "0xe2"
+	if d2, _ := b.pick(z2); d2 == nil || d2.DevID != "zntc2" {
+		t.Fatalf("another board: %+v", d2)
+	}
+	// and the first one with NTCs again: zntc1
+	d, old = b.pick(z)
+	if d == nil || old == nil || d.DevID != "zntc1" {
+		t.Fatalf("back to zntc: %+v %v", d, old)
+	}
+	l, _ = LoadAuto(c)
+	if fmt.Sprint(l[0].Names) != "map[zds:zds1 zntc:zntc1]" {
+		t.Errorf("names: %v", l[0].Names)
 	}
 }
 
