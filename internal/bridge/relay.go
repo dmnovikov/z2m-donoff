@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -43,7 +45,7 @@ type Reply struct {
 func relayValue(r Relay, m map[string]any) (on, ok bool) {
 	switch v := m[r.Property].(type) {
 	case string:
-		if v == r.On {
+		if v == r.On || slices.Contains(strings.Split(r.On, "|"), v) { // "heat|cool": either is on
 			return true, true
 		}
 		if v == r.Off {

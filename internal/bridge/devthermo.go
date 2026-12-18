@@ -20,8 +20,11 @@ import (
 
 // DevThermo: the zigbee2mqtt properties of the thermostat of the device.
 type DevThermo struct {
-	Mode         string  `json:"mode"`                    // system_mode
-	On           string  `json:"on"`                      // heat
+	Mode string `json:"mode"` // system_mode
+	On   string `json:"on"`   // heat
+	// Cool: the mode for cooling (cool): cooler=1 sends it with the level of the hour (as the cooler of
+	// donoff2, the day/night level); "" = the device only heats, cooler=1 is refused
+	Cool         string  `json:"cool,omitempty"`
 	Off          string  `json:"off"`                     // off
 	Setpoint     string  `json:"setpoint"`                // current_heating_setpoint
 	Min          float64 `json:"min"`                     // the setpoint range of the device, C
@@ -214,7 +217,7 @@ func (s *State) devFollowSensor(now time.Time) {
 	if t.Sensor == "" || !p.known {
 		return
 	}
-	holding := s.sched.Hotter == 1 || s.sched.Hotter == 2
+	holding := s.sched.Hotter == 1 || s.sched.Hotter == 2 || (s.sched.Cooler != 0 && t.Cool != "")
 	if s.sched.Tsensor != "" && holding {
 		return
 	}
@@ -261,19 +264,32 @@ func (s *State) devDeadzone() float64 {
 	return clamp(roundTo(float64(toDelta100(s.sched.Tdelta))/100, t.DeadzoneStep), t.DeadzoneMin, t.DeadzoneMax)
 }
 
-// devThermoTick: while hotter is on, the device must be heating at the level of the hour. Caller holds mu.
+// devThermoTick: while hotter is on, the device must be heating at the level of the hour; while cooler is
+// on (a device with Cool), cooling at the day/night level. Caller holds mu.
 func (s *State) devThermoTick(now time.Time, synced bool, h int) []Reply {
 	t := s.dev.Thermostat
-	if t == nil || (s.sched.Hotter != 1 && s.sched.Hotter != 2) {
+	if t == nil {
 		return nil
 	}
+	hot := s.sched.Hotter == 1 || s.sched.Hotter == 2
+	cool := !hot && s.sched.Cooler != 0 && t.Cool != ""
+	if !hot && !cool {
+		return nil
+	}
+	name, mode := "hotter", t.On
+	if cool {
+		name, mode = "cooler", t.Cool
+	}
 	if s.sched.Lschm[0] > 0 { // as the relay thermostat: a schedule ends it
-		s.sched.Hotter = 0
-		return []Reply{{Info: "E:ignore hotter, lschm,aofs", Relay: -1}}
+		s.sched.Hotter, s.sched.Cooler = 0, 0
+		return []Reply{{Info: "E:ignore " + name + ", lschm,aofs", Relay: -1}}
 	}
 	level := s.devLevel(synced, h)
+	if cool {
+		level = clamp(roundTo(float64(toLevel100(s.dayNight(synced, h)))/100, t.Step), t.Min, t.Max)
+	}
 	set := map[string]any{}
-	devWant(&s.dt.mode, t.Mode, t.On, set, now)
+	devWant(&s.dt.mode, t.Mode, mode, set, now)
 	devWant(&s.dt.preset, t.Preset, t.Manual, set, now)
 	devWant(&s.dt.setpoint, t.Setpoint, level, set, now)
 	if t.Deadzone != "" {
@@ -286,7 +302,7 @@ func (s *State) devThermoTick(now time.Time, synced bool, h int) []Reply {
 		return nil
 	}
 	r := Reply{Set: set, Relay: -1}
-	if l := fmt.Sprintf("L:thermostat %s %sC, hotter", t.On, fnum(level)); l != s.dt.last {
+	if l := fmt.Sprintf("L:thermostat %s %sC, %s", mode, fnum(level), name); l != s.dt.last {
 		s.dt.last, r.Log = l, l
 	}
 	return []Reply{r}

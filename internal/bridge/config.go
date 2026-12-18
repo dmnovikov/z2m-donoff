@@ -44,7 +44,7 @@ type Sensor struct {
 type Relay struct {
 	Name     string `json:"name"`          // r1, r2, ... in order
 	Property string `json:"property"`      // zigbee2mqtt property, "state" for most plugs and switches
-	On       string `json:"on,omitempty"`  // its "on" value, "ON" if omitted
+	On       string `json:"on,omitempty"`  // its "on" value, "ON" if omitted; read_only: "heat|cool", any of them
 	Off      string `json:"off,omitempty"` // "OFF" if omitted
 	// ReadOnly: shown, never switched (r11/r10 refused, no rule drives it): the heater of a thermostat
 	// device, running_state heat/idle, so its card looks as the one of a donoff thermostat

@@ -118,9 +118,9 @@ var schedParams = []schedParam{
 	{[]string{"tz"}, func(s *Schedule) *int32 { return &s.TZ }, -15, 15, kPlain, -1},
 	{[]string{"hotter", "h"}, func(s *Schedule) *int32 { return &s.Hotter }, 0, 255, kHotter, 0},
 	{[]string{"cooler"}, func(s *Schedule) *int32 { return &s.Cooler }, 0, 1, kCooler, 0},
-	{[]string{"ctempl"}, func(s *Schedule) *int32 { return &s.Ctempl }, -5000, 10000, kPlain, 0},
-	{[]string{"dtempl"}, func(s *Schedule) *int32 { return &s.Dtempl }, -5000, 10000, kPlain, 0},
-	{[]string{"ntempl"}, func(s *Schedule) *int32 { return &s.Ntempl }, -5000, 10000, kPlain, 0},
+	{[]string{"ctempl"}, func(s *Schedule) *int32 { return &s.Ctempl }, -5000, 15000, kPlain, 0},
+	{[]string{"dtempl"}, func(s *Schedule) *int32 { return &s.Dtempl }, -5000, 15000, kPlain, 0},
+	{[]string{"ntempl"}, func(s *Schedule) *int32 { return &s.Ntempl }, -5000, 15000, kPlain, 0},
 	{[]string{"tdelta"}, func(s *Schedule) *int32 { return &s.Tdelta }, 0, 50000, kPlain, 0},
 	{[]string{"rtimeout"}, func(s *Schedule) *int32 { return &s.Rtimeout }, 10, 3600, kPlain, -1},
 }
@@ -248,7 +248,7 @@ func (s *State) schedSet(name, val string, now time.Time) (r Reply, set, ok bool
 		r.Info = "E:params error"
 		return r, false, true
 	}
-	if p.kind == kCooler && v != 0 && s.dev.Thermostat != nil {
+	if p.kind == kCooler && v != 0 && s.dev.Thermostat != nil && s.dev.Thermostat.Cool == "" {
 		r.Info = "E:the thermostat of the device only heats"
 		return r, false, true
 	}

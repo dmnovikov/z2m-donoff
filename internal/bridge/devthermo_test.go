@@ -286,3 +286,39 @@ func TestProfile(t *testing.T) {
 		t.Error("no error for an unknown profile")
 	}
 }
+
+// A device with "cool" (the lab240 board): cooler=1 sends mode cool with the day/night level, cooling
+// shows on r1 ("heat|cool"), cooler=0 mode off; levels up to 150 C.
+func TestDevThermoCool(t *testing.T) {
+	d := thermDevice(t)
+	d.Thermostat.Cool = "cool"
+	d.Thermostat.Max = 150
+	d.Relays[0].On = "heat|cool"
+	t0 := time.Date(2026, 12, 13, 10, 0, 0, 0, time.Local)
+	s := newState(d, "test", t0)
+	if err := s.LoadSchedule(filepath.Join(t.TempDir(), "cool.json")); err != nil {
+		t.Fatal(err)
+	}
+	s.Feed([]byte(`{"local_temperature":80,"system_mode":"off","running_state":"idle"}`), t0)
+	t1 := t0.Add(5 * time.Second)
+	// a level from 100 up is in hundredths, as donoff2: 120 C is 12000
+	if a := s.Command("atempl=12000", t1).Info; !strings.HasPrefix(a, "N:") {
+		t.Fatalf("atempl=12000: %q", a)
+	}
+	t1 = t1.Add(2 * time.Second)
+	if a := s.Command("cooler=1", t1).Info; a != "N:cooler=1" {
+		t.Fatalf("cooler=1: %q", a)
+	}
+	m := setOf(s.Tick(t1))
+	if m["system_mode"] != "cool" || m["current_heating_setpoint"] != 120.0 {
+		t.Fatalf("cooling: %v", m)
+	}
+	s.Feed([]byte(`{"system_mode":"cool","running_state":"cool","current_heating_setpoint":120}`), t1)
+	if m, _ := find(s.Round(t1), "out/relays/r1"); m.Payload != "1" {
+		t.Errorf("r1 while cooling = %q", m.Payload)
+	}
+	t1 = t1.Add(2 * time.Second)
+	if r := s.Command("cooler=0", t1); r.Set["system_mode"] != "off" {
+		t.Errorf("cooler=0: %+v", r)
+	}
+}

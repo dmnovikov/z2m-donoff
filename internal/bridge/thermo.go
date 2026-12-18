@@ -287,7 +287,7 @@ func (s *State) thermoSet(name, val string, now time.Time) (r Reply, set, ok boo
 		}
 		v, err := strconv.Atoi(vs)
 		h, err2 := strconv.Atoi(hs)
-		if err != nil || v < -5000 || v > 10000 || colon && (err2 != nil || h < 0 || h > 23) {
+		if err != nil || v < -5000 || v > 15000 || colon && (err2 != nil || h < 0 || h > 23) {
 			r.Info = "E:params error"
 			return r, false, true
 		}
@@ -307,7 +307,7 @@ func (s *State) thermoSet(name, val string, now time.Time) (r Reply, set, ok boo
 			r.Info = "E:not set, INT wait"
 			return r, false, true
 		}
-		if v < -5000 || v > 10000 {
+		if v < -5000 || v > 15000 {
 			r.Info = "E:params error"
 			return r, false, true
 		}
