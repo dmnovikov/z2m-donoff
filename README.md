@@ -203,6 +203,7 @@ zigbee2mqtt пишет `temperature_10`, `temperature_11`, и имя датчи�
     {"property": "temperature", "name": "temp_out", "key": "temp", "mult": 100, "unit": "C",
      "endpoints": {"10": "temp_out", "11": "temp_out2", "20": "ntc1", "21": "ntc2", "30": "temp_bmp"}},
     {"property": "pressure", "name": "pressure", "mult": 10, "unit": "hPa"},
+    {"property": "humidity", "name": "humidity", "mult": 100, "unit": "%"},
     {"property": "illuminance", "name": "light", "unit": "lx"},
     {"property": "linkquality", "name": "zb_lqi", "key": "lqi"}]
 }
