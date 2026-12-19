@@ -221,7 +221,7 @@ zigbee2mqtt пишет `temperature_10`, `temperature_11`, и имя датчи�
   (`bridge/request/device/interview`, не чаще раза в минуту): сам zigbee2mqtt знакомое устройство повторно не
   опрашивает, а модель и точки после перезапуска могли смениться.
 
-Датчики и термостат в одном профиле: плата lab240 с прошивкой [donoff-h2](https://github.com/dmnovikov/donoff-h2)
+Датчики и термостат в одном профиле: плата lab240 с прошивкой [donoff-esp32-zigbee](https://github.com/dmnovikov/donoff-esp32-zigbee)
 (модель `donoff-zsens`) публикует найденные датчики и держит термостат с реле, который сама регулирует по любому
 из них. Датчики — из `exposes`, к ним добавляются `sensors` профиля, реле и термостат:
 
